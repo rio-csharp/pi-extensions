@@ -5,13 +5,32 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { prepareSubagentArguments, prepareSubagentJobsArguments } from "./arguments.ts";
 import { loadSubagentConfig } from "./config.ts";
-import { contextWindowFor, knownToolCatalog, parseModelOverride, resolveChildInvocation, resolveConfiguredDefault } from "./invocation.ts";
+import {
+	contextWindowFor,
+	knownToolCatalog,
+	parseModelOverride,
+	resolveChildInvocation,
+	resolveConfiguredDefault,
+} from "./invocation.ts";
 import { JobStore, type JobItem } from "./jobs.ts";
 import { getContextModel, isDepthLimitReached, runChild } from "./process.ts";
 import { SubagentJobsParams, SubagentParams } from "./schema.ts";
 import { Semaphore } from "./slots.ts";
 import { createStatusPublisher } from "./status.ts";
-import { MAX_INSTRUCTION_CHARS, MAX_TASK_CHARS, PER_TASK_OUTPUT_CAP, boundedMetadata, clampTitle, getFinalOutput, getResultOutput, isFailedResult, sanitizeBounded, substitutePrevious, truncateTaskOutput } from "./text.ts";
+import {
+	MAX_INSTRUCTION_CHARS,
+	MAX_TASK_CHARS,
+	PER_TASK_OUTPUT_CAP,
+	boundedMetadata,
+	clampTitle,
+	emptyUsage,
+	getFinalOutput,
+	getResultOutput,
+	isFailedResult,
+	sanitizeBlockBounded,
+	substitutePrevious,
+	truncateTaskOutput,
+} from "./text.ts";
 import {
 	renderSupervisorMessage,
 	subagentJobsRenderer,
@@ -28,6 +47,17 @@ function concurrency(): number {
 function notifyConfigWarning(ctx: ExtensionContext, warning: string | undefined): void {
 	if (warning && warning !== lastConfigWarning) ctx.ui.notify(warning, "warning");
 	lastConfigWarning = warning;
+}
+
+function detailsFor(mode: SubagentMode, results: SingleResult[]): SubagentDetails {
+	return {
+		mode,
+		results: results.map((result) => ({
+			...result,
+			task: "[omitted from details]",
+			messages: [],
+		})),
+	};
 }
 
 function promptModelRef(reference: string): string {
@@ -102,9 +132,6 @@ export default function (pi: ExtensionAPI) {
 		prepareArguments: prepareSubagentArguments,
 
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
-			const detailsFor = (mode: SubagentMode) =>
-				(results: SingleResult[]): SubagentDetails => ({ mode, results });
-
 			const knownTools = knownToolCatalog(pi);
 			const hasChain = (params.chain?.length ?? 0) > 0;
 			const hasTasks = (params.tasks?.length ?? 0) > 0;
@@ -120,7 +147,7 @@ export default function (pi: ExtensionAPI) {
 						type: "text",
 						text: "Invalid parameters. Provide exactly one mode and a concise title for every subagent.",
 					}],
-					details: detailsFor("single")([]),
+					details: detailsFor("single", []),
 					isError: true,
 				};
 			}
@@ -154,7 +181,7 @@ export default function (pi: ExtensionAPI) {
 						type: "text",
 						text: `Task is too long (${oversized.task.length} characters, max ${MAX_TASK_CHARS}); put it in a file and point the subagent at it instead.`,
 					}],
-					details: detailsFor(mode)([]),
+					details: detailsFor(mode, []),
 					isError: true,
 				};
 			}
@@ -172,16 +199,14 @@ export default function (pi: ExtensionAPI) {
 
 			// Foreground runs resolve every override before the first child starts, so a bad model or
 			// tool list cannot fail after an earlier step already spent tokens.
-			const invocations = params.background === false
-				? requested.map((item) => resolveChildInvocation(ctx, item, knownTools))
-				: [];
+			const invocations = requested.map((item) => resolveChildInvocation(ctx, item, knownTools));
 
 			const runOne = (
 				item: JobItem,
 				index: number,
 				step: number | undefined,
 				taskOnUpdate: ((partial: AgentToolResult<SubagentDetails>) => void) | undefined,
-				makeDetails: (results: SingleResult[]) => SubagentDetails,
+				mode: SubagentMode,
 			): Promise<SingleResult> => {
 				const invocation = invocations[index]!;
 				const inheritedModel = invocation.model ?? getContextModel(ctx);
@@ -204,7 +229,7 @@ export default function (pi: ExtensionAPI) {
 								tools: invocation.tools,
 								systemPrompt: invocation.systemPrompt,
 								onUpdate: taskOnUpdate,
-								makeDetails,
+								makeDetails: (results) => detailsFor(mode, results),
 								onStatusUpdate,
 							}),
 						inheritedModel,
@@ -219,7 +244,17 @@ export default function (pi: ExtensionAPI) {
 
 				for (let i = 0; i < requested.length; i++) {
 					const step = requested[i];
-					const taskWithContext = substitutePrevious(step.task, previousOutput);
+					let taskWithContext: string;
+					try {
+						taskWithContext = substitutePrevious(step.task, previousOutput);
+					} catch (error) {
+						const message = error instanceof Error ? error.message : String(error);
+						return {
+							content: [{ type: "text", text: `Chain stopped at step ${i + 1}: ${sanitizeBlockBounded(message, PER_TASK_OUTPUT_CAP, "Error output truncated")}` }],
+							details: detailsFor("chain", results),
+							isError: true,
+						};
+					}
 
 					const chainUpdate = onUpdate
 						? (partial: AgentToolResult<SubagentDetails>) => {
@@ -227,28 +262,28 @@ export default function (pi: ExtensionAPI) {
 							if (currentResult) {
 								onUpdate({
 									content: partial.content,
-									details: detailsFor("chain")([...results, currentResult]),
+									details: detailsFor("chain", [...results, currentResult]),
 								});
 							}
 						}
 						: undefined;
 
-					const result = await runOne({ ...step, task: taskWithContext }, i, i + 1, chainUpdate, detailsFor("chain"));
+					const result = await runOne({ ...step, task: taskWithContext }, i, i + 1, chainUpdate, "chain");
 					results.push(result);
 
 					if (isFailedResult(result)) {
 						const errorMsg = getResultOutput(result);
 						return {
-							content: [{ type: "text", text: `Chain stopped at step ${i + 1}: ${sanitizeBounded(errorMsg, PER_TASK_OUTPUT_CAP, "Error output truncated")}` }],
-							details: detailsFor("chain")(results),
+							content: [{ type: "text", text: `Chain stopped at step ${i + 1}: ${sanitizeBlockBounded(errorMsg, PER_TASK_OUTPUT_CAP, "Error output truncated")}` }],
+							details: detailsFor("chain", results),
 							isError: true,
 						};
 					}
-					previousOutput = getFinalOutput(result.messages);
+					previousOutput = truncateTaskOutput(getFinalOutput(result.messages));
 				}
 				return {
-					content: [{ type: "text", text: getFinalOutput(results[results.length - 1].messages) || "(no output)" }],
-					details: detailsFor("chain")(results),
+					content: [{ type: "text", text: truncateTaskOutput(getFinalOutput(results[results.length - 1].messages) || "(no output)") }],
+					details: detailsFor("chain", results),
 				};
 			}
 
@@ -261,7 +296,7 @@ export default function (pi: ExtensionAPI) {
 						exitCode: -1, // -1 = still running
 						messages: [],
 						stderr: "",
-						usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
+						usage: emptyUsage(),
 					};
 				}
 
@@ -271,7 +306,7 @@ export default function (pi: ExtensionAPI) {
 						const done = allResults.filter((r) => r.exitCode !== -1).length;
 						onUpdate({
 							content: [{ type: "text", text: `Parallel: ${done}/${allResults.length} done, ${running} running...` }],
-							details: detailsFor("parallel")([...allResults]),
+							details: detailsFor("parallel", [...allResults]),
 						});
 					}
 				};
@@ -282,7 +317,7 @@ export default function (pi: ExtensionAPI) {
 							allResults[index] = partial.details.results[0];
 							emitParallelUpdate();
 						}
-					}, detailsFor("parallel"));
+					}, "parallel");
 					allResults[index] = result;
 					emitParallelUpdate();
 					return result;
@@ -301,7 +336,8 @@ export default function (pi: ExtensionAPI) {
 						type: "text",
 						text: `Parallel: ${successCount}/${results.length} succeeded\n\n${summaries.join("\n\n---\n\n")}`,
 					}],
-					details: detailsFor("parallel")(results),
+					details: detailsFor("parallel", results),
+					...(successCount === 0 ? { isError: true } : {}),
 				};
 			}
 
@@ -310,19 +346,19 @@ export default function (pi: ExtensionAPI) {
 				0,
 				undefined,
 				onUpdate,
-				detailsFor("single"),
+				"single",
 			);
 			if (isFailedResult(result)) {
 				const errorMsg = getResultOutput(result);
 				return {
-					content: [{ type: "text", text: `Agent ${result.stopReason || "failed"}: ${errorMsg}` }],
-					details: detailsFor("single")([result]),
+					content: [{ type: "text", text: `Agent ${result.stopReason || "failed"}: ${sanitizeBlockBounded(errorMsg, PER_TASK_OUTPUT_CAP, "Error output truncated")}` }],
+					details: detailsFor("single", [result]),
 					isError: true,
 				};
 			}
 			return {
-				content: [{ type: "text", text: getFinalOutput(result.messages) || "(no output)" }],
-				details: detailsFor("single")([result]),
+				content: [{ type: "text", text: truncateTaskOutput(getFinalOutput(result.messages) || "(no output)") }],
+				details: detailsFor("single", [result]),
 			};
 		},
 	});
@@ -428,6 +464,15 @@ export default function (pi: ExtensionAPI) {
 				};
 			}
 
+			const continuation = params.instruction?.trim();
+			if (continuation && continuation.length > MAX_INSTRUCTION_CHARS) {
+				return {
+					content: [{ type: "text", text: `Instruction is too long (${continuation.length} characters, max ${MAX_INSTRUCTION_CHARS}).` }],
+					details: store.details(job),
+					isError: true,
+				};
+			}
+
 			const switchesModel = params.model !== undefined;
 			if (switchesModel || params.thinking !== undefined || params.tools !== undefined) {
 				const invocation = resolveChildInvocation(
@@ -440,8 +485,9 @@ export default function (pi: ExtensionAPI) {
 					const contextWindow = targetModel ? contextWindowFor(ctx, targetModel) : undefined;
 					if (contextWindow !== undefined) {
 						for (const [index, task] of job.tasks.entries()) {
+							if (task.completed) continue;
 							const used = task.contextTokens ?? task.result?.usage.contextTokens ?? 0;
-							if (used > contextWindow) {
+							if (used >= contextWindow) {
 								return {
 									content: [{
 										type: "text",
@@ -463,7 +509,7 @@ export default function (pi: ExtensionAPI) {
 				}
 			}
 
-			store.resume(job, ctx, params.instruction);
+			store.resume(job, ctx, continuation);
 			const models = [...new Set(job.tasks.map((task) => task.model ?? "the inherited parent model"))];
 			return {
 				content: [{

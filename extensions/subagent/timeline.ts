@@ -51,6 +51,8 @@ class EmptyComponent implements Component {
 	invalidate(): void {}
 }
 
+const EMPTY_COMPONENT = new EmptyComponent();
+
 function shortJobId(jobId: string | undefined): string {
 	if (!jobId) return "unknown";
 	const safeJobId = terminalSanitize(jobId);
@@ -133,7 +135,8 @@ function describeFinish(args: SubagentArgs, details: SubagentDetails | undefined
 		return `parallel · ${succeeded}/${details.results.length} succeeded${failed ? ` · ${failed} failed` : ""}`;
 	}
 	if (details.mode === "chain") {
-		return `chain · ${succeeded}/${details.results.length} steps${failed ? ` · ${failed} failed` : ""}`;
+		const totalSteps = args.chain?.length ?? details.results.length;
+		return `chain · ${succeeded}/${totalSteps} steps${failed ? ` · ${failed} failed` : ""}`;
 	}
 
 	const result = details.results[0];
@@ -181,10 +184,10 @@ export const subagentTimelineRenderer = {
 		theme: Theme,
 		context: TimelineRenderContext,
 	) {
-		if (options.isPartial) return context.lastComponent ?? new EmptyComponent();
+		if (options.isPartial) return context.lastComponent ?? EMPTY_COMPONENT;
 
 		const details = result.details as SubagentDetails | undefined;
-		if (details?.background) return context.lastComponent ?? new EmptyComponent();
+		if (details?.background) return context.lastComponent ?? EMPTY_COMPONENT;
 
 		const state = context.state;
 		state.startedAt ??= Date.now();
@@ -355,11 +358,11 @@ export const subagentJobsRenderer = {
 		theme: Theme,
 		context: ToolRenderContext<SubagentJobsRenderState, SubagentJobsArgs>,
 	): Component {
-		if (options.isPartial) return context.lastComponent ?? new EmptyComponent();
+		if (options.isPartial) return context.lastComponent ?? EMPTY_COMPONENT;
 		const details = resultDetails(result);
 		stateFromResult(context.state, details, context.isError);
 		updateJobsCall(context.args, theme, context);
-		return context.lastComponent ?? new EmptyComponent();
+		return context.lastComponent ?? EMPTY_COMPONENT;
 	},
 };
 

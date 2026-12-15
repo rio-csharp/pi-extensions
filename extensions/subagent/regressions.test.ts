@@ -9,7 +9,7 @@ import activate from "./index.ts";
 import { JobStore } from "./jobs.ts";
 import { runChild } from "./process.ts";
 import { Semaphore } from "./slots.ts";
-import { getResultOutput, isFailedResult } from "./text.ts";
+import { MAX_INSTRUCTION_CHARS, getResultOutput, isFailedResult } from "./text.ts";
 
 const fixture = fileURLToPath(new URL("./test-fixtures/rpc-child.mjs", import.meta.url));
 const cwd = dirname(dirname(fixture));
@@ -30,6 +30,7 @@ after(() => {
 
 function harness() {
 	const entries: Array<{ type: string; customType: string; data: unknown }> = [];
+	const messages: unknown[] = [];
 	const tools = new Map<string, Parameters<ExtensionAPI["registerTool"]>[0]>();
 	const handlers = new Map<string, (event: BeforeAgentStartEvent, ctx: ExtensionToolContext) => unknown>();
 	const pi = {
@@ -39,15 +40,19 @@ function harness() {
 		on(name: string, handler: (event: BeforeAgentStartEvent, ctx: ExtensionToolContext) => unknown) { handlers.set(name, handler); },
 		registerMessageRenderer() {},
 		registerTool: (tool: Parameters<ExtensionAPI["registerTool"]>[0]) => tools.set(tool.name, tool),
-		sendMessage() {},
+		sendMessage: (message: unknown) => messages.push(message),
 	} as unknown as ExtensionAPI;
 	const ctx = {
 		cwd,
 		modelRegistry: { find: () => undefined, getAll: () => [] },
 		sessionManager: { getBranch: () => entries },
-		ui: { notify() {} },
+		ui: { notify() {}, setStatus() {}, theme: { fg: (_color: string, text: string) => text } },
 	} as unknown as ExtensionToolContext;
-	return { pi, ctx, tools, entries, handlers };
+	return { pi, ctx, tools, entries, handlers, messages };
+}
+
+function resultText(result: { content: unknown[] }): string {
+	return (result.content[0] as { text?: string } | undefined)?.text ?? "";
 }
 
 for (const mode of ["chain", "parallel"] as const) {
@@ -85,7 +90,7 @@ test("parallel status distinguishes a running retry from a queued retry", async 
 	const store = new JobStore(pi, semaphore, (_title, _ctx, run) => run(() => {}));
 	const job = store.start({ mode: "parallel", items: ["fail startup", "exit early"].map((task) => ({ title: task, task })) }, ctx);
 	await job.completion;
-	assert.equal(job.status, "interrupted");
+	assert.equal(job.status, "failed");
 	store.resume(job, ctx, "retry instruction");
 	await Promise.resolve();
 	assert.deepEqual(store.details(job).tasks?.map(({ state, attempts }) => [state, attempts]), [["running", 2], ["pending", 1]]);
@@ -216,4 +221,130 @@ test("RPC launch reports startup stderr and distinguishes early exit from handle
 	assert.ok(isFailedResult(premature));
 	assert.match(getResultOutput(premature), /closed before the task settled/);
 	assert.equal(isFailedResult(await run("handled")), false);
+});
+
+test("foreground details omit task text and full transcript while keeping the output", async () => {
+	const { pi, ctx, tools } = harness();
+	activate(pi);
+	const result = await tools.get("subagent")!.execute("fg", { title: "Show", task: "show model", background: false }, undefined, undefined, ctx);
+	assert.equal(resultText(result), "show model");
+	const details = result.details as { results: Array<{ task: string; messages: unknown[] }> };
+	assert.equal(details.results[0].task, "[omitted from details]");
+	assert.deepEqual(details.results[0].messages, []);
+});
+
+test("foreground parallel marks a fully failed batch as an error", async () => {
+	const { pi, ctx, tools } = harness();
+	activate(pi);
+	const result = await tools.get("subagent")!.execute("fg", {
+		tasks: [{ title: "A", task: "fail startup" }, { title: "B", task: "exit early" }],
+		background: false,
+	}, undefined, undefined, ctx);
+	assert.equal(result.isError, true);
+});
+
+test("restoring an active job sends one interruption notification", () => {
+	const { pi, ctx, entries, messages } = harness();
+	entries.push(
+		{
+			type: "custom",
+			customType: "subagent-supervisor-definition",
+			data: {
+				id: "sub-restore",
+				mode: "single",
+				defaultCwd: cwd,
+				tasks: [{ title: "Task", task: "t", sessionId: "sub-restore-1" }],
+				startedAt: Date.now(),
+			},
+		},
+		{
+			type: "custom",
+			customType: "subagent-supervisor-state",
+			data: { id: "sub-restore", status: "running", finishedAt: null, pendingNotification: true },
+		},
+	);
+	const store = new JobStore(pi, new Semaphore(() => 1), (_title, _ctx, run) => run(() => {}));
+	store.restore(ctx);
+	assert.equal(store.get("sub-restore")?.status, "interrupted");
+	assert.equal(messages.length, 1);
+	assert.match((messages[0] as { content: string }).content, /is interrupted/);
+});
+
+test("resuming rejects an overlong continuation instruction", async () => {
+	const { pi, ctx, entries, tools, handlers } = harness();
+	activate(pi);
+	entries.push({
+		type: "custom",
+		customType: "subagent-supervisor-definition",
+		data: {
+			id: "sub-long",
+			mode: "single",
+			defaultCwd: cwd,
+			tasks: [{ title: "Task", task: "t", sessionId: "sub-long-1" }],
+			startedAt: Date.now(),
+		},
+	});
+	handlers.get("session_start")!({} as BeforeAgentStartEvent, ctx);
+	const result = await tools.get("subagent_jobs")!.execute(
+		"resume",
+		{ action: "resume", jobId: "sub-long", instruction: "x".repeat(MAX_INSTRUCTION_CHARS + 1) },
+		undefined,
+		undefined,
+		ctx,
+	);
+	assert.equal(result.isError, true);
+	assert.match(resultText(result), /Instruction is too long/);
+});
+
+test("resuming on a smaller model ignores completed tasks' context usage", async () => {
+	const { pi, ctx, entries, tools, handlers } = harness();
+	activate(pi);
+	entries.push(
+		{
+			type: "custom",
+			customType: "subagent-supervisor-definition",
+			data: {
+				id: "sub-context",
+				mode: "parallel",
+				defaultCwd: cwd,
+				tasks: [
+					{ title: "Done", task: "show model", sessionId: "sub-context-1" },
+					{ title: "Next", task: "show model", sessionId: "sub-context-2" },
+				],
+				startedAt: Date.now(),
+			},
+		},
+		{
+			type: "custom",
+			customType: "subagent-supervisor-state",
+			data: { id: "sub-context", status: "failed", finishedAt: null, task: { index: 0, attempts: 1, completed: true, output: "done", model: "big/model", contextTokens: 9000 } },
+		},
+		{
+			type: "custom",
+			customType: "subagent-supervisor-state",
+			data: { id: "sub-context", status: "failed", finishedAt: null, task: { index: 1, attempts: 1, completed: false, output: "failed", model: "big/model", contextTokens: 1000 } },
+		},
+	);
+	const small = { provider: "small", id: "model", contextWindow: 5000 };
+	const runtimeCtx = {
+		...ctx,
+		model: { provider: "big", id: "m" },
+		modelRegistry: {
+			find: (provider: string, id: string) => provider === "small" && id === "model" ? small : undefined,
+			getAll: () => [small],
+			hasConfiguredAuth: (model: { provider: string }) => model.provider === "small",
+			getRegisteredProviderConfig: () => undefined,
+		},
+	} as unknown as ExtensionToolContext;
+	handlers.get("session_start")!({} as BeforeAgentStartEvent, runtimeCtx);
+	const result = await tools.get("subagent_jobs")!.execute(
+		"resume",
+		{ action: "resume", jobId: "sub-context", model: "small/model" },
+		undefined,
+		undefined,
+		runtimeCtx,
+	);
+	assert.notEqual(result.isError, true);
+	assert.match(resultText(result), /small\/model/);
+	await (handlers.get("session_shutdown") as ((event: unknown, ctx: unknown) => unknown) | undefined)?.({}, runtimeCtx);
 });

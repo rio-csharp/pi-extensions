@@ -11,6 +11,8 @@ import {
 	RESULT_DIAGNOSTIC_CAP,
 	appendBounded,
 	boundedMetadata,
+	emptyUsage,
+	getFinalOutput,
 	redactSensitiveText,
 	sanitizeBounded,
 } from "./text.ts";
@@ -96,22 +98,6 @@ export interface RunChildOptions {
 	onControlChange?: (control: ChildControl | undefined) => void;
 }
 
-function emptyUsage() {
-	return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 };
-}
-
-function finalOutput(messages: Message[]): string {
-	for (let i = messages.length - 1; i >= 0; i--) {
-		const msg = messages[i];
-		if (msg.role !== "assistant") continue;
-		return msg.content
-			.filter((part): part is Extract<typeof part, { type: "text" }> => part.type === "text")
-			.map((part) => part.text)
-			.join("\n");
-	}
-	return "";
-}
-
 export async function runChild(options: RunChildOptions): Promise<SingleResult> {
 	const { task } = options;
 
@@ -123,7 +109,7 @@ export async function runChild(options: RunChildOptions): Promise<SingleResult> 
 	if (selectedModel) args.push("--model", selectedModel);
 	if (options.thinking) args.push("--thinking", options.thinking);
 	const selectedTools = options.tools && options.tools.length > 0 ? options.tools : undefined;
-	if (selectedTools && selectedTools.length > 0) args.push("--tools", selectedTools.join(","));
+	if (selectedTools) args.push("--tools", selectedTools.join(","));
 
 	let tmpPromptDir: string | null = null;
 	let tmpPromptPath: string | null = null;
@@ -141,7 +127,7 @@ export async function runChild(options: RunChildOptions): Promise<SingleResult> 
 	const emitUpdate = () => {
 		options.onStatusUpdate?.(result);
 		options.onUpdate?.({
-			content: [{ type: "text", text: finalOutput(result.messages) || "(running...)" }],
+			content: [{ type: "text", text: getFinalOutput(result.messages) || "(running...)" }],
 			details: options.makeDetails([result]),
 		});
 	};

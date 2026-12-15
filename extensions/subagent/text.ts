@@ -1,6 +1,6 @@
 import type { Message } from "@earendil-works/pi-ai";
-import { terminalSanitize } from "./security.ts";
-import type { SingleResult } from "./types.ts";
+import { terminalSanitize, terminalSanitizeMultiline } from "./security.ts";
+import type { SingleResult, UsageStats } from "./types.ts";
 
 export const PER_TASK_OUTPUT_CAP = 50 * 1024;
 export const SUPERVISOR_MESSAGE_CAP = 50 * 1024;
@@ -18,12 +18,28 @@ export const MAX_INSTRUCTION_CHARS = 200_000;
 /** Titles are persisted and rendered, so an over-long one is trimmed here instead of rejected by the schema. */
 export function clampTitle(value: string | undefined): string {
 	const trimmed = (value ?? "").trim().replace(/\s+/g, " ");
-	const characters = Array.from(trimmed);
-	return characters.length <= TITLE_CAP ? trimmed : characters.slice(0, TITLE_CAP).join("").trimEnd();
+	if (trimmed.length <= TITLE_CAP) return trimmed;
+	return Array.from(trimmed).slice(0, TITLE_CAP).join("").trimEnd();
 }
 
-export function substitutePrevious(task: string, previousOutput: string): string {
-	return task.replaceAll("{previous}", () => previousOutput);
+export function emptyUsage(): UsageStats {
+	return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 };
+}
+
+export function substitutePrevious(task: string, previousOutput: string, maxChars = MAX_TASK_CHARS): string {
+	const placeholder = "{previous}";
+	let count = 0;
+	for (let index = task.indexOf(placeholder); index !== -1; index = task.indexOf(placeholder, index + placeholder.length)) {
+		count++;
+	}
+	if (count === 0) return task;
+	const expandedLength = task.length + count * (previousOutput.length - placeholder.length);
+	if (expandedLength > maxChars) {
+		throw new Error(
+			`Task is too long after {previous} substitution (${expandedLength} characters, max ${maxChars}); put the task or previous output in a file instead.`,
+		);
+	}
+	return task.replaceAll(placeholder, () => previousOutput);
 }
 
 export function getFinalOutput(messages: Message[]): string {
@@ -51,8 +67,8 @@ export function getResultOutput(result: SingleResult): string {
 
 export function truncateUtf8(output: string, cap: number, suffixLabel: string): string {
 	if (cap <= 0) return "";
+	if (Buffer.byteLength(output, "utf8") <= cap) return output;
 	const bytes = Buffer.from(output, "utf8");
-	if (bytes.byteLength <= cap) return output;
 
 	const suffix = `\n\n[${suffixLabel}.]`;
 	const suffixBytes = Buffer.byteLength(suffix, "utf8");
@@ -81,8 +97,12 @@ export function sanitizeBounded(value: string | undefined, cap: number, suffixLa
 	return truncateUtf8(terminalSanitize(redactSensitiveText(value ?? "")), cap, suffixLabel);
 }
 
+export function sanitizeBlockBounded(value: string | undefined, cap: number, suffixLabel: string): string {
+	return truncateUtf8(terminalSanitizeMultiline(redactSensitiveText(value ?? "")), cap, suffixLabel);
+}
+
 export function truncateTaskOutput(output: string): string {
-	return sanitizeBounded(output, PER_TASK_OUTPUT_CAP, "Output truncated");
+	return sanitizeBlockBounded(output, PER_TASK_OUTPUT_CAP, "Output truncated");
 }
 
 export function appendBounded(current: string, addition: string, cap: number, suffixLabel = "Diagnostic output truncated"): string {

@@ -1,49 +1,37 @@
-const BIDI_CONTROLS = new Set([
-	0x061c, 0x200e, 0x200f,
+const INVISIBLE_CONTROLS = new Set([
+	0x061c, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f,
 	...Array.from({ length: 5 }, (_, index) => 0x202a + index),
-	...Array.from({ length: 10 }, (_, index) => 0x2066 + index),
+	...Array.from({ length: 16 }, (_, index) => 0x2060 + index),
+	0xfeff,
 ]);
 
 function isControlStringStart(codePoint: number): boolean {
 	return codePoint === 0x90 || codePoint === 0x98 || codePoint === 0x9d || codePoint === 0x9e || codePoint === 0x9f;
 }
 
-export function terminalSanitize(value: string): string {
+function skipControlString(value: string, start: number): number {
+	let index = start;
+	while (index < value.length) {
+		const current = value.codePointAt(index)!;
+		if (current === 0x07 || current === 0x9c) return index + 1;
+		if (current === 0x1b && value[index + 1] === "\\") return index + 2;
+		index += current > 0xffff ? 2 : 1;
+	}
+	return index;
+}
+
+function stripTerminalControls(value: string, preserveLayout: boolean): string {
 	let output = "";
 	for (let index = 0; index < value.length;) {
 		const codePoint = value.codePointAt(index)!;
 		const width = codePoint > 0xffff ? 2 : 1;
 
 		if (codePoint === 0x1b && index + 1 < value.length && "]PX^_".includes(value[index + 1])) {
-			index += 2;
-			while (index < value.length) {
-				const current = value.codePointAt(index)!;
-				if (current === 0x07 || current === 0x9c) {
-					index += 1;
-					break;
-				}
-				if (current === 0x1b && value[index + 1] === "\\") {
-					index += 2;
-					break;
-				}
-				index += current > 0xffff ? 2 : 1;
-			}
+			index = skipControlString(value, index + 2);
 			continue;
 		}
 		if (isControlStringStart(codePoint)) {
-			index += width;
-			while (index < value.length) {
-				const current = value.codePointAt(index)!;
-				if (current === 0x07 || current === 0x9c) {
-					index += 1;
-					break;
-				}
-				if (current === 0x1b && value[index + 1] === "\\") {
-					index += 2;
-					break;
-				}
-				index += current > 0xffff ? 2 : 1;
-			}
+			index = skipControlString(value, index + width);
 			continue;
 		}
 
@@ -65,19 +53,33 @@ export function terminalSanitize(value: string): string {
 			continue;
 		}
 
-		if (BIDI_CONTROLS.has(codePoint)) {
+		if (INVISIBLE_CONTROLS.has(codePoint)) {
 			index += width;
 			continue;
 		}
 		if (codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f)) {
-			output += " ";
+			if (preserveLayout && codePoint === 0x0a) {
+				output += "\n";
+			} else if (preserveLayout && codePoint === 0x09) {
+				output += "\t";
+			} else if (!preserveLayout || codePoint !== 0x0d) {
+				output += " ";
+			}
 			index += width;
 			continue;
 		}
 		output += String.fromCodePoint(codePoint);
 		index += width;
 	}
-	return output.replace(/ +/g, " ");
+	return preserveLayout ? output : output.replace(/ +/g, " ");
+}
+
+export function terminalSanitize(value: string): string {
+	return stripTerminalControls(value, false);
+}
+
+export function terminalSanitizeMultiline(value: string): string {
+	return stripTerminalControls(value, true);
 }
 
 export function quoteExactPath(value: string): string {
@@ -89,7 +91,7 @@ export function quoteExactPath(value: string): string {
 		else if (
 			codePoint <= 0x1f ||
 			(codePoint >= 0x7f && codePoint <= 0x9f) ||
-			BIDI_CONTROLS.has(codePoint)
+			INVISIBLE_CONTROLS.has(codePoint)
 		) quoted += `\\u{${codePoint.toString(16).padStart(4, "0")}}`;
 		else quoted += char;
 	}

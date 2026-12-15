@@ -14,9 +14,11 @@ import {
 	boundedMetadata,
 	compactDiagnostic,
 	effectiveModel,
+	emptyUsage,
 	getResultOutput,
 	isFailedResult,
 	sanitizeBounded,
+	sanitizeBlockBounded,
 	substitutePrevious,
 	truncateTaskOutput,
 	truncateUtf8,
@@ -68,6 +70,7 @@ export interface BackgroundJob {
 	controller?: AbortController;
 	completion?: Promise<void>;
 	runtimeGeneration?: number;
+	pendingNotification?: boolean;
 }
 
 interface PersistedJobDefinition {
@@ -82,6 +85,7 @@ interface PersistedJobState {
 	id: string;
 	status?: BackgroundJobStatus;
 	finishedAt?: number | null;
+	pendingNotification?: boolean;
 	task?: {
 		index: number;
 		attempts: number;
@@ -89,6 +93,18 @@ interface PersistedJobState {
 		output?: string | null;
 		model?: string;
 		contextTokens?: number;
+	};
+}
+
+function failedResult(task: string, message: string): SingleResult {
+	return {
+		task,
+		exitCode: 1,
+		messages: [],
+		stderr: "",
+		usage: emptyUsage(),
+		stopReason: "error",
+		errorMessage: sanitizeBounded(message, RESULT_DIAGNOSTIC_CAP, "Error truncated"),
 	};
 }
 
@@ -193,6 +209,7 @@ export class JobStore {
 					tasks: data.tasks.map((task) => ({ ...task, attempts: 0, completed: false })),
 					status: "interrupted",
 					startedAt: data.startedAt,
+					pendingNotification: false,
 				});
 				continue;
 			}
@@ -201,6 +218,7 @@ export class JobStore {
 				const job = data?.id ? this.jobs.get(data.id) : undefined;
 				if (!job || !data) continue;
 				if (data.status) job.status = data.status;
+				job.pendingNotification = data.pendingNotification === true;
 				if (data.finishedAt === null) delete job.finishedAt;
 				else if (data.finishedAt !== undefined) job.finishedAt = data.finishedAt;
 				if (data.task) {
@@ -216,9 +234,21 @@ export class JobStore {
 				}
 			}
 		}
+		const pendingNotifications: BackgroundJob[] = [];
 		for (const job of this.jobs.values()) {
 			job.runtimeGeneration = this.generation;
-			if (job.status === "running" || job.status === "canceling") job.status = "interrupted";
+			if (job.status === "running" || job.status === "canceling") {
+				job.status = "interrupted";
+				job.pendingNotification = true;
+			}
+			if (job.pendingNotification) {
+				job.pendingNotification = false;
+				pendingNotifications.push(job);
+			}
+		}
+		for (const job of pendingNotifications) {
+			this.notify(job);
+			this.persistState(job);
 		}
 	}
 
@@ -230,6 +260,7 @@ export class JobStore {
 			if (job.status === "running" || job.status === "canceling") {
 				job.status = "interrupted";
 				job.finishedAt = Date.now();
+				job.pendingNotification = true;
 				this.persistState(job);
 				activeJobs.push(job);
 			}
@@ -240,13 +271,14 @@ export class JobStore {
 		for (const job of activeJobs) job.controller?.abort();
 		this.semaphore.rejectAll(new Error("Session is shutting down"));
 		if (completions.length > 0) {
-			await Promise.race([
-				Promise.allSettled(completions),
-				new Promise<void>((resolve) => {
-					const timer = setTimeout(resolve, SHUTDOWN_WAIT_MS);
-					timer.unref?.();
-				}),
-			]);
+			await new Promise<void>((resolve) => {
+				const timer = setTimeout(resolve, SHUTDOWN_WAIT_MS);
+				timer.unref?.();
+				void Promise.allSettled(completions).then(() => {
+					clearTimeout(timer);
+					resolve();
+				});
+			});
 		}
 		if (this.generation !== shutdownGeneration) return;
 		for (const job of activeJobs) {
@@ -294,6 +326,7 @@ export class JobStore {
 			id: job.id,
 			status: job.status,
 			finishedAt: job.finishedAt ?? null,
+			pendingNotification: job.pendingNotification || undefined,
 			task: task && taskIndex !== undefined
 				? {
 					index: taskIndex,
@@ -390,7 +423,7 @@ export class JobStore {
 			for (const [index, task] of job.tasks.entries()) {
 				if (!task.output) continue;
 				lines.push(`\n### task ${index + 1}: ${boundedMetadata(task.title)} · ${this.taskState(job, task)}`);
-				lines.push(sanitizeBounded(task.output, STATUS_DETAIL_OUTPUT_CAP, "Task output truncated"));
+				lines.push(sanitizeBlockBounded(task.output, STATUS_DETAIL_OUTPUT_CAP, "Task output truncated"));
 			}
 			return truncateUtf8(lines.join("\n"), STATUS_DETAIL_TOTAL_CAP, "Detailed status truncated");
 		}
@@ -444,7 +477,7 @@ export class JobStore {
 	private notify(job: BackgroundJob): void {
 		if (this.shuttingDown) return;
 		const action = job.status === "completed" ? "Use the results below." : "The job can be resumed with subagent_jobs action=resume.";
-		const content = sanitizeBounded(
+		const content = sanitizeBlockBounded(
 			[
 				`[Subagent supervisor event] Background job ${boundedMetadata(job.id)} is ${boundedMetadata(String(job.status))}.`,
 				action,
@@ -476,6 +509,7 @@ export class JobStore {
 		const runGeneration = this.generation;
 		job.status = "running";
 		job.finishedAt = undefined;
+		job.pendingNotification = false;
 		job.runtimeGeneration = runGeneration;
 		const controller = new AbortController();
 		job.controller = controller;
@@ -493,9 +527,8 @@ export class JobStore {
 							: original;
 						if (!isPersistedResume) task.model ??= getContextModel(ctx);
 						const selectedModel = task.model ?? (isPersistedResume ? null : undefined);
-						const provider = selectedModel?.includes("/")
-							? selectedModel.split("/", 1)[0]
-							: ctx.model?.provider;
+						const slashIndex = selectedModel?.indexOf("/") ?? -1;
+						const provider = slashIndex > 0 ? selectedModel?.slice(0, slashIndex) : ctx.model?.provider;
 						task.activity = "running";
 						task.attempts++;
 						task.output = undefined;
@@ -540,9 +573,11 @@ export class JobStore {
 					if (!this.isJobRuntimeCurrent(job, runGeneration)) return result;
 					task.result = result;
 					task.contextTokens = result.usage.contextTokens;
-					task.output = sanitizeBounded(getResultOutput(result), PERSISTED_TASK_OUTPUT_CAP, "Persisted task output truncated");
+					task.output = sanitizeBlockBounded(getResultOutput(result), PERSISTED_TASK_OUTPUT_CAP, "Persisted task output truncated");
 					task.model = effectiveModel(result.provider, result.model) ?? task.model;
 					task.completed = !isFailedResult(result);
+					// Keep only the lightweight result; the full child transcript is no longer needed.
+					task.result = { ...result, messages: [] };
 					this.persistState(job, index);
 					return result;
 				} finally {
@@ -558,10 +593,19 @@ export class JobStore {
 						previousOutput = task.output ?? previousOutput;
 						continue;
 					}
-					const original = substitutePrevious(task.task, previousOutput);
+					let original: string;
+					try {
+						original = substitutePrevious(task.task, previousOutput);
+					} catch (error) {
+						const message = error instanceof Error ? error.message : String(error);
+						task.result = failedResult(task.task, message);
+						task.output = sanitizeBlockBounded(message, PERSISTED_TASK_OUTPUT_CAP, "Error output truncated");
+						this.persistState(job, index);
+						break;
+					}
 					const result = await executeTask(task, index, original);
 					if (isFailedResult(result)) break;
-					previousOutput = getResultOutput(result);
+					previousOutput = truncateTaskOutput(getResultOutput(result));
 				}
 			} else {
 				const pending = job.tasks.map((task, index) => ({ task, index })).filter(({ task }) => !task.completed);
@@ -573,17 +617,18 @@ export class JobStore {
 			if (controller.signal.aborted && this.shuttingDown) job.status = "interrupted";
 			else if (controller.signal.aborted) job.status = "canceled";
 			else if (job.tasks.every((task) => task.completed)) job.status = "completed";
+			else if (job.tasks.some((task) => this.taskState(job, task) === "failed")) job.status = "failed";
 			else job.status = "interrupted";
 		} catch (error) {
 			if (!this.isJobRuntimeCurrent(job, runGeneration)) return;
-			job.status = this.shuttingDown ? "interrupted" : controller.signal.aborted ? "canceled" : "interrupted";
+			job.status = this.shuttingDown ? "interrupted" : controller.signal.aborted ? "canceled" : "failed";
 			const pending = controller.signal.aborted ? undefined : job.tasks.find((task) => !task.completed);
 			if (pending) {
-				pending.output = sanitizeBounded(
-					error instanceof Error ? error.message : String(error),
-					RESULT_DIAGNOSTIC_CAP,
-					"Error truncated",
-				);
+				const message = error instanceof Error ? error.message : String(error);
+				pending.result = failedResult(pending.task, message);
+				pending.output = sanitizeBlockBounded(message, RESULT_DIAGNOSTIC_CAP, "Error truncated");
+				const index = job.tasks.indexOf(pending);
+				if (index >= 0) this.persistState(job, index);
 			}
 		} finally {
 			if (!this.isJobRuntimeCurrent(job, runGeneration)) return;

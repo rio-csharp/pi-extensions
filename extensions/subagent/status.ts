@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { terminalSanitize } from "./security.ts";
-import { effectiveModel, formatTokens } from "./text.ts";
+import { effectiveModel, emptyUsage, formatTokens } from "./text.ts";
 import type { SingleResult, UsageStats } from "./types.ts";
 
 // Neutral convention: a "footer-row-" key asks the active footer for a dedicated line.
@@ -14,6 +14,7 @@ const SCROLL_MARKER = "\u200B";
 interface RunningSubagent {
 	title: string;
 	startedAt: number;
+	startTimeText?: string;
 	usage: UsageStats;
 	model?: string;
 	thinking?: string;
@@ -39,7 +40,7 @@ export function formatStatusTail(entry: RunningSubagent): string {
 	return [
 		entry.model ? terminalSanitize(entry.model) : undefined,
 		entry.thinking,
-		formatStartTime(entry.startedAt),
+		entry.startTimeText ?? formatStartTime(entry.startedAt),
 		formatRunningElapsed(entry.startedAt),
 		`↑${formatTokens(usage.input)} ↓${formatTokens(usage.output)} R${formatTokens(usage.cacheRead)}`,
 		`$${usage.cost.toFixed(4)}`,
@@ -84,7 +85,7 @@ export function createStatusPublisher(pi: ExtensionAPI) {
 		for (const [index, [runId, entry]] of visible.entries()) {
 			const key = statusKey(runId);
 			desiredKeys.add(key);
-			const head = terminalSanitize(entry.title);
+			const head = entry.title;
 			const tail = formatStatusTail(entry);
 			const rowNumber = `${index + 1}: `;
 			const row = tail ? `${rowNumber}${SCROLL_MARKER}${head}${SCROLL_MARKER} · ${tail}` : `${rowNumber}${head}`;
@@ -119,12 +120,14 @@ export function createStatusPublisher(pi: ExtensionAPI) {
 	): Promise<T> => {
 		const runId = nextRunId++;
 		const runGeneration = generation;
+		const startedAt = Date.now();
 		running.set(runId, {
 			title: terminalSanitize(title?.trim() || "subagent"),
-			startedAt: Date.now(),
+			startedAt,
+			startTimeText: formatStartTime(startedAt),
 			model: modelLabel(ctx, model ?? (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined)),
 			thinking,
-			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
+			usage: emptyUsage(),
 		});
 		publish(ctx);
 		statusTimer ??= setInterval(() => publish(ctx), STATUS_TICK_MS);

@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildChildEnvironment, quoteExactPath, referencedEnvironmentNames, terminalSanitize } from "./security.ts";
+import { buildChildEnvironment, quoteExactPath, referencedEnvironmentNames, terminalSanitize, terminalSanitizeMultiline } from "./security.ts";
 
-test("terminalSanitize removes ANSI, OSC, C0/C1, and bidi controls", () => {
-	const value = "ok\u001b]2;spoof\u0007 red\u001b[31m X\u001b[0m\u009dhidden\u009c\u202e\u0000end";
+test("terminalSanitize removes ANSI, OSC, C0/C1, bidi, zero-width, and BOM controls", () => {
+	const value = "ok\u001b]2;spoof\u0007 red\u001b[31m X\u001b[0m\u009dhidden\u009c\u202e\u200b\ufeff\u0000end";
 	const sanitized = terminalSanitize(value);
 	assert.equal(sanitized, "ok red X end");
-	assert.doesNotMatch(sanitized, /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u206f]/u);
+	assert.doesNotMatch(sanitized, /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/u);
+});
+
+test("terminalSanitizeMultiline preserves newlines and tabs", () => {
+	assert.equal(terminalSanitizeMultiline("line1\n\tline2\r\nline3\u200b"), "line1\n\tline2\nline3");
 });
 
 test("quoteExactPath names hostile paths reversibly without terminal controls", () => {
