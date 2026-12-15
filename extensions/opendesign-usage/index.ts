@@ -1,7 +1,7 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { homedir } from "node:os";
+import { join } from "node:path";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const STATUS_KEY = "opendesign-usage";
 const CONFIG_PATH = join(
@@ -9,7 +9,7 @@ const CONFIG_PATH = join(
 	"opendesign-usage.json",
 );
 const DEFAULT_API_URL = "https://amr-api.open-design.ai";
-const DEFAULT_PROVIDERS = ["amr-link"];
+const DEFAULT_PROVIDERS = ["opendesign"];
 const DEFAULT_REFRESH_MS = 5 * 60_000;
 const MIN_REFRESH_MS = 30_000;
 const AGENT_END_THROTTLE_MS = 60_000;
@@ -28,29 +28,35 @@ interface WorkspaceCurrent {
 	workspaceId?: unknown;
 }
 
-interface PreflightWindow {
-	durationSeconds?: unknown;
-	limitCredits?: unknown;
-	remainingCredits?: unknown;
-}
-
 interface Preflight {
 	codingPlan?: {
 		windows?: unknown;
 	};
 }
 
+interface UsageSession {
+	ctx: ExtensionContext;
+	manager: ExtensionContext["sessionManager"];
+	config?: UsageConfig;
+	cachedWorkspaceId?: string;
+	lastAgentEndRefresh: number;
+	pending?: { controller: AbortController; promise: Promise<void> };
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function nonEmptyString(value: unknown): string | undefined {
+	if (typeof value !== "string") return undefined;
+	return value.trim() || undefined;
+}
+
 /** Literal, or `$ENV_VAR`; a leading `!command` is never executed by this probe. */
 function resolveSecret(value: unknown): string | undefined {
-	if (typeof value !== "string") return undefined;
-	if (value.startsWith("!")) return undefined;
+	if (typeof value !== "string" || value.startsWith("!")) return undefined;
 	const text = value.startsWith("$") ? process.env[value.slice(1)] : value;
-	const trimmed = text?.trim();
-	return trimmed ? trimmed : undefined;
+	return text?.trim() || undefined;
 }
 
 function resolveApiUrl(value: unknown): string | undefined {
@@ -67,11 +73,13 @@ function resolveApiUrl(value: unknown): string | undefined {
 }
 
 function resolveProviders(value: unknown): Set<string> {
-	const list = Array.isArray(value)
-		? value.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+	const configured = Array.isArray(value)
+		? value
+			.filter((item): item is string => typeof item === "string")
+			.map(id => id.trim())
+			.filter(Boolean)
 		: [];
-	const ids = list.length > 0 ? list : DEFAULT_PROVIDERS;
-	return new Set(ids.map(id => id.trim()));
+	return new Set(configured.length > 0 ? configured : DEFAULT_PROVIDERS);
 }
 
 function resolveRefreshInterval(value: unknown): number {
@@ -95,28 +103,25 @@ async function loadConfig(): Promise<UsageConfig | undefined> {
 		resolveApiUrl(file.apiUrl) ??
 		resolveApiUrl(process.env.OPENDESIGN_API_URL) ??
 		DEFAULT_API_URL;
-	const workspaceId =
-		typeof file.workspaceId === "string" && file.workspaceId.trim()
-			? file.workspaceId.trim()
-			: undefined;
 	return {
 		controlKey,
 		apiUrl,
 		providers: resolveProviders(file.providers),
-		workspaceId,
+		workspaceId: nonEmptyString(file.workspaceId),
 		refreshIntervalMs: resolveRefreshInterval(file.refreshIntervalMs),
 	};
 }
 
-async function getJson<T>(path: string, cfg: UsageConfig, signal: AbortSignal): Promise<T | undefined> {
+async function fetchJson<T>(path: string, config: UsageConfig, signal: AbortSignal): Promise<T | undefined> {
+	if (signal.aborted) return undefined;
 	try {
-		const res = await fetch(`${cfg.apiUrl}${path}`, {
-			headers: { Accept: "application/json", Authorization: `Bearer ${cfg.controlKey}` },
+		const response = await fetch(`${config.apiUrl}${path}`, {
+			headers: { Accept: "application/json", Authorization: `Bearer ${config.controlKey}` },
 			redirect: "error",
 			signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
 		});
-		if (!res.ok) return undefined;
-		return (await res.json()) as T;
+		if (!response.ok) return undefined;
+		return (await response.json()) as T;
 	} catch {
 		return undefined;
 	}
@@ -124,18 +129,26 @@ async function getJson<T>(path: string, cfg: UsageConfig, signal: AbortSignal): 
 
 /** Remaining share of a quota window, clamped to 0–100. */
 function remainingPercent(remaining: unknown, limit: unknown): number | undefined {
-	const r = Number(remaining);
-	const l = Number(limit);
-	if (!Number.isFinite(r) || !Number.isFinite(l) || l <= 0 || r < 0) return undefined;
-	return Math.min(100, Math.max(0, Math.round((r / l) * 100)));
+	const remainingCredits = Number(remaining);
+	const limitCredits = Number(limit);
+	if (
+		!Number.isFinite(remainingCredits) ||
+		!Number.isFinite(limitCredits) ||
+		limitCredits <= 0 ||
+		remainingCredits < 0
+	) {
+		return undefined;
+	}
+	return Math.min(100, Math.max(0, Math.round((remainingCredits / limitCredits) * 100)));
 }
 
 function formatWindowLabel(durationSeconds: unknown): string | undefined {
 	const seconds = Number(durationSeconds);
 	if (!Number.isFinite(seconds) || seconds <= 0) return undefined;
 	const hours = seconds / 3600;
-	if (Number.isInteger(hours) && hours % 24 === 0) return `${hours / 24}d`;
-	if (Number.isInteger(hours)) return `${hours}h`;
+	if (Number.isInteger(hours)) {
+		return hours % 24 === 0 ? `${hours / 24}d` : `${hours}h`;
+	}
 	const minutes = Math.round(seconds / 60);
 	return minutes > 0 ? `${minutes}m` : undefined;
 }
@@ -144,91 +157,87 @@ function clearStatus(ctx: ExtensionContext): void {
 	if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, undefined);
 }
 
-interface UsageSession {
-	ctx: ExtensionContext;
-	manager: ExtensionContext["sessionManager"];
-	config?: UsageConfig;
-	cachedWorkspaceId?: string;
-	lastAgentEndRefresh: number;
-	pending?: { controller: AbortController; promise: Promise<void> };
-}
-
 function sameConfig(a: UsageConfig | undefined, b: UsageConfig | undefined): boolean {
 	if (!a || !b) return a === b;
-	return a.controlKey === b.controlKey && a.apiUrl === b.apiUrl &&
-		a.workspaceId === b.workspaceId && a.refreshIntervalMs === b.refreshIntervalMs &&
-		a.providers.size === b.providers.size && [...a.providers].every(id => b.providers.has(id));
+	return (
+		a.controlKey === b.controlKey &&
+		a.apiUrl === b.apiUrl &&
+		a.workspaceId === b.workspaceId &&
+		a.refreshIntervalMs === b.refreshIntervalMs &&
+		a.providers.size === b.providers.size &&
+		[...a.providers].every(id => b.providers.has(id))
+	);
 }
 
-async function resolveWorkspaceId(session: UsageSession, cfg: UsageConfig, signal: AbortSignal): Promise<string | undefined> {
-	if (cfg.workspaceId) return cfg.workspaceId;
+function matchesModel(ctx: ExtensionContext, provider: string | undefined, modelId: string | undefined): boolean {
+	return ctx.model?.provider === provider && ctx.model?.id === modelId;
+}
+
+async function resolveWorkspaceId(
+	session: UsageSession,
+	config: UsageConfig,
+	signal: AbortSignal,
+): Promise<string | undefined> {
+	if (config.workspaceId) return config.workspaceId;
 	if (session.cachedWorkspaceId) return session.cachedWorkspaceId;
-	const current = await getJson<WorkspaceCurrent>("/api/v1/workspaces/current", cfg, signal);
+	const current = await fetchJson<WorkspaceCurrent>("/api/v1/workspaces/current", config, signal);
 	if (signal.aborted) return undefined;
-	const id =
-		typeof current?.activeWorkspaceId === "string" && current.activeWorkspaceId.trim()
-			? current.activeWorkspaceId.trim()
-			: typeof current?.workspaceId === "string" && current.workspaceId.trim()
-				? current.workspaceId.trim()
-				: undefined;
-	if (id) session.cachedWorkspaceId = id;
-	return id;
+	const workspaceId =
+		nonEmptyString(current?.activeWorkspaceId) ?? nonEmptyString(current?.workspaceId);
+	if (workspaceId) session.cachedWorkspaceId = workspaceId;
+	return workspaceId;
 }
 
 async function poll(session: UsageSession, signal: AbortSignal): Promise<void> {
 	const ctx = session.ctx;
 	if (!ctx.hasUI) return;
-	const model = ctx.model;
-	const provider = model?.provider;
-	const modelId = model?.id;
-	const cfg = await loadConfig();
-	if (signal.aborted || ctx.model?.provider !== provider || ctx.model?.id !== modelId) return;
-	if (!sameConfig(session.config, cfg)) session.cachedWorkspaceId = undefined;
-	session.config = cfg;
-	if (!cfg || !provider || !cfg.providers.has(provider)) {
+	const provider = ctx.model?.provider;
+	const modelId = ctx.model?.id;
+	const config = await loadConfig();
+	if (signal.aborted || !matchesModel(ctx, provider, modelId)) return;
+	if (!sameConfig(session.config, config)) session.cachedWorkspaceId = undefined;
+	session.config = config;
+	if (!config || !provider || !config.providers.has(provider)) {
 		clearStatus(ctx);
 		return;
 	}
 
-	const workspaceId = await resolveWorkspaceId(session, cfg, signal);
+	const workspaceId = await resolveWorkspaceId(session, config, signal);
 	if (signal.aborted || !workspaceId) return;
 	const query = modelId ? `?modelId=${encodeURIComponent(modelId)}` : "";
-	const preflight = await getJson<Preflight>(
+	const preflight = await fetchJson<Preflight>(
 		`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/billing/preflight${query}`,
-		cfg,
+		config,
 		signal,
 	);
-	if (signal.aborted || ctx.model?.provider !== provider || ctx.model?.id !== modelId) return;
+	if (signal.aborted || !matchesModel(ctx, provider, modelId)) return;
 	if (!preflight) {
 		// A cached workspace that no longer answers (moved/deleted) should be re-resolved next time.
-		if (!cfg.workspaceId) session.cachedWorkspaceId = undefined;
+		if (!config.workspaceId) session.cachedWorkspaceId = undefined;
 		return;
 	}
 
-	const windows = Array.isArray(preflight.codingPlan?.windows)
-		? (preflight.codingPlan.windows as unknown[])
-		: [];
-	const parts = windows
-		.map(window => (isObject(window) ? window : undefined))
-		.flatMap(window => {
-			if (!window) return [];
-			const label = formatWindowLabel(window.durationSeconds);
-			const percent = remainingPercent(window.remainingCredits, window.limitCredits);
-			if (!label || percent === undefined) return [];
-			return [{ seconds: Number(window.durationSeconds), text: `${label}:${percent}%`, percent }];
-		})
-		.sort((a, b) => a.seconds - b.seconds);
-
+	const rawWindows = preflight.codingPlan?.windows;
+	const windows: unknown[] = Array.isArray(rawWindows) ? rawWindows : [];
+	const parts: Array<{ seconds: number; text: string }> = [];
+	let worstPercent = 100;
+	for (const window of windows) {
+		if (!isObject(window)) continue;
+		const label = formatWindowLabel(window.durationSeconds);
+		const percent = remainingPercent(window.remainingCredits, window.limitCredits);
+		if (!label || percent === undefined) continue;
+		parts.push({ seconds: Number(window.durationSeconds), text: `${label}:${percent}%` });
+		worstPercent = Math.min(worstPercent, percent);
+	}
 	if (parts.length === 0) {
 		clearStatus(ctx);
 		return;
 	}
+	parts.sort((a, b) => a.seconds - b.seconds);
 
 	// A single theme span keeps the spaces inside the text; the footer sanitizer trims
 	// every plain segment, so per-window colors would strip the separators.
-	const worst = Math.min(...parts.map(part => part.percent));
-	const color = worst <= 0 ? "error" : worst <= 10 ? "warning" : "muted";
-
+	const color = worstPercent <= 0 ? "error" : worstPercent <= 10 ? "warning" : "muted";
 	ctx.ui.setStatus(STATUS_KEY, ctx.ui.theme.fg(color, parts.map(part => part.text).join(" ")));
 }
 
@@ -236,6 +245,7 @@ function refresh(session: UsageSession): Promise<void> {
 	if (session.pending) return session.pending.promise;
 	const controller = new AbortController();
 	const promise = poll(session, controller.signal)
+		// poll handles expected failures; keep unexpected ones from becoming unhandled rejections.
 		.catch(() => {})
 		.finally(() => {
 			if (session.pending?.controller === controller) session.pending = undefined;
@@ -256,9 +266,9 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	async function cycle(session: UsageSession): Promise<void> {
-		if (active !== session) return;
 		do {
 			await refresh(session);
+			// A model switch may have replaced the request while awaiting; wait for that too.
 		} while (active === session && session.pending);
 		if (active !== session) return;
 		timer = setTimeout(() => void cycle(session), session.config?.refreshIntervalMs ?? DEFAULT_REFRESH_MS);
@@ -275,7 +285,8 @@ export default function (pi: ExtensionAPI) {
 		active.pending?.controller.abort();
 		active.pending = undefined;
 		active.ctx = ctx;
-		if (event.previousModel?.provider !== event.model.provider || event.previousModel?.id !== event.model.id) {
+		const previous = event.previousModel;
+		if (previous?.provider !== event.model.provider || previous?.id !== event.model.id) {
 			clearStatus(ctx);
 		}
 		void refresh(active);

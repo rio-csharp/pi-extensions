@@ -43,7 +43,7 @@ async function setup(t: TestContext) {
 		session() {
 			const status: (string | undefined)[] = [];
 			const manager = {};
-			let model = { provider: "amr-link", id: "first" };
+			let model = { provider: "opendesign", id: "first" };
 			const ctx = () => ({
 				mode: "tui", hasUI: true, sessionManager: manager, model,
 				ui: { theme: { fg: (_color: string, text: string) => text }, setStatus: (_key: string, text?: string) => status.push(text) },
@@ -133,7 +133,7 @@ test("workspace cache follows effective credentials, API URL, and workspace over
 		await setImmediate();
 	}
 	await respond("initial", true);
-	configure({ apiUrl: "https://usage.example/", providers: [" amr-link ", "amr-link"] });
+	configure({ apiUrl: "https://usage.example/", providers: [" opendesign ", "opendesign"] });
 	select("equivalent");
 	await respond("initial", false);
 	process.env.OPENDESIGN_USAGE_TEST_KEY = "rotated-key";

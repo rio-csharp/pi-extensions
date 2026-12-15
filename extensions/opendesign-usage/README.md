@@ -3,10 +3,10 @@
 Shows the OpenDesign (AMR) coding-plan allowance windows in the footer:
 
 ```
-~/project (main) · 42.3%/200k · 5h:99% 7d:100% · (amr-link) deepseek-v4.1-flash
+~/project (main) · 42.3%/200k · 5h:99% 7d:100% · (opendesign) deepseek-v4.1-flash
 ```
 
-Percentages are **remaining** quota (`remainingCredits / limitCredits`), matching the OpenDesign console. Only displayed while a model from one of the configured providers (default: `amr-link`) is active.
+Percentages are **remaining** quota (`remainingCredits / limitCredits`), matching the OpenDesign console. Only displayed while a model from one of the configured providers (default: `opendesign`) is active.
 
 ## How it works
 
@@ -30,7 +30,7 @@ Refreshes on session start, on model switches, after agent runs (throttled to on
 {
   "controlKey": "vela_ctrl_…",
   "apiUrl": "https://amr-api.open-design.ai",
-  "providers": ["amr-link"],
+  "providers": ["opendesign"],
   "refreshIntervalMs": 300000
 }
 ```
@@ -39,7 +39,7 @@ Refreshes on session start, on model switches, after agent runs (throttled to on
 |---|---|---|
 | `controlKey` | yes | Control key (`vela_ctrl_…`). Also accepts `$ENV_VAR`; a leading `!command` is never executed |
 | `apiUrl` | no | Control-plane origin, must be `https:` (default `https://amr-api.open-design.ai`) |
-| `providers` | no | Provider IDs that own the account (default `["amr-link"]`) |
+| `providers` | no | Provider IDs that own the account (default `["opendesign"]`) |
 | `workspaceId` | no | Skip the `/workspaces/current` lookup with a fixed workspace ID |
 | `refreshIntervalMs` | no | Poll interval, minimum 30000 (default 300000) |
 
