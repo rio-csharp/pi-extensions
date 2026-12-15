@@ -3,14 +3,38 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 const PROVIDER = "kimi-coding";
 const STATUS_KEY = "kimi-usage";
 const USAGE_URL = "https://api.kimi.com/coding/v1/usages";
-
-let lastFetch = 0;
+const REQUEST_TIMEOUT_MS = 8_000;
 // Usage percentages move slowly (5h/weekly windows); 5 minutes is real-time enough.
-const MIN_INTERVAL_MS = 5 * 60_000;
+const MIN_REFRESH_INTERVAL_MS = 5 * 60_000;
 
-function usedPercent(limit: unknown, remaining: unknown): number | null {
-	const l = Number(limit), r = Number(remaining);
-	return l > 0 && r >= 0 ? Math.min(100, Math.max(0, Math.round(((l - r) / l) * 100))) : null;
+interface UsageWindow {
+	limit?: unknown;
+	remaining?: unknown;
+}
+
+interface UsageResponse {
+	usage?: UsageWindow;
+	limits?: Array<{ detail?: UsageWindow }>;
+}
+
+let lastFetchAt = 0;
+
+function calculateUsedPercent(usageWindow: UsageWindow | undefined): number | null {
+	if (!usageWindow) return null;
+	const limit = Number(usageWindow.limit);
+	const remaining = Number(usageWindow.remaining);
+	if (!(limit > 0) || !(remaining >= 0)) return null;
+	const usedPercent = ((limit - remaining) / limit) * 100;
+	return Math.min(100, Math.max(0, Math.round(usedPercent)));
+}
+
+function formatUsage(payload: UsageResponse): string {
+	const fiveHourPercent = calculateUsedPercent(payload.limits?.[0]?.detail);
+	const weeklyPercent = calculateUsedPercent(payload.usage);
+	const parts: string[] = [];
+	if (fiveHourPercent !== null) parts.push(`5h:${fiveHourPercent}%`);
+	if (weeklyPercent !== null) parts.push(`wk:${weeklyPercent}%`);
+	return parts.join(" ");
 }
 
 async function refresh(ctx: ExtensionContext): Promise<void> {
@@ -20,33 +44,31 @@ async function refresh(ctx: ExtensionContext): Promise<void> {
 		return;
 	}
 	try {
-		lastFetch = Date.now();
-		const key = await ctx.modelRegistry.getApiKeyForProvider(PROVIDER);
-		if (!key) return;
-		const res = await fetch(USAGE_URL, {
-			headers: { Authorization: `Bearer ${key}` },
-			signal: AbortSignal.timeout(8000),
+		lastFetchAt = Date.now();
+		const apiKey = await ctx.modelRegistry.getApiKeyForProvider(PROVIDER);
+		if (!apiKey) return;
+		const response = await fetch(USAGE_URL, {
+			headers: { Authorization: `Bearer ${apiKey}` },
+			signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 		});
-		if (!res.ok) return;
-		const j = (await res.json()) as {
-			usage?: { limit?: unknown; remaining?: unknown };
-			limits?: Array<{ detail?: { limit?: unknown; remaining?: unknown } }>;
-		};
-		const fiveH = usedPercent(j.limits?.[0]?.detail?.limit, j.limits?.[0]?.detail?.remaining);
-		const wk = usedPercent(j.usage?.limit, j.usage?.remaining);
-		const text = [fiveH !== null && `5h:${fiveH}%`, wk !== null && `wk:${wk}%`].filter(Boolean).join(" ");
+		if (!response.ok) return;
+		const status = formatUsage((await response.json()) as UsageResponse);
 		// The model may have switched while the request was in flight.
-		if (ctx.model?.provider === PROVIDER && text) ctx.ui.setStatus(STATUS_KEY, text);
+		if (status && ctx.model?.provider === PROVIDER) {
+			ctx.ui.setStatus(STATUS_KEY, status);
+		}
 	} catch {
+		// Usage is optional UI; leave the last value on network or auth errors.
 	}
 }
 
+function refreshThrottled(ctx: ExtensionContext): void {
+	if (Date.now() - lastFetchAt < MIN_REFRESH_INTERVAL_MS) return;
+	void refresh(ctx);
+}
+
 export default function (pi: ExtensionAPI) {
-	const throttledRefresh = (ctx: ExtensionContext) => {
-		if (Date.now() - lastFetch < MIN_INTERVAL_MS) return;
-		void refresh(ctx);
-	};
 	pi.on("session_start", (_event, ctx) => void refresh(ctx));
 	pi.on("model_select", (_event, ctx) => void refresh(ctx));
-	pi.on("agent_end", (_event, ctx) => throttledRefresh(ctx));
+	pi.on("agent_end", (_event, ctx) => refreshThrottled(ctx));
 }
