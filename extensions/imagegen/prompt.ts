@@ -56,7 +56,10 @@ export function buildDescription(config: ImageGenConfig): string {
 			`"${defaultAlias}" is the default and costs nothing under the current plan, so it is the first choice; use the OpenAI entries only when the request needs quality, background/transparency, compression, moderation or complexity.`,
 		);
 	}
-	const hasCheapAndDetailed = /flare/.test(aliases) && /sunburst/.test(aliases) && modelApi(config, defaultAlias) === "openai";
+	const hasCheapAndDetailed =
+		Object.hasOwn(config.models, "flare") &&
+		Object.hasOwn(config.models, "sunburst") &&
+		modelApi(config, defaultAlias) === "openai";
 	if (hasCheapAndDetailed) {
 		lines.push(
 			"Both OpenAI entries share the same per-image price, so prefer flare unless the request needs exact element placement, dense text, or edits that must leave the rest untouched.",

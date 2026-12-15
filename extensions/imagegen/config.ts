@@ -30,7 +30,7 @@ export const DEFAULT_PRICE_PER_IMAGE = 0.02;
 export interface ProviderConfig {
 	/** Request shape this endpoint speaks. */
 	api: ImageApi;
-	/** Endpoint including the API version segment, for example `https://api.ai-pixel.online/v1`. */
+	/** Endpoint including the API version segment, for example `https://api.openai.com/v1`. */
 	baseUrl: string;
 	/** Resolved key. Empty when the config left it out or its `$ENV_VAR` reference was unset. */
 	apiKey: string;

@@ -21,14 +21,14 @@ D:\project\generated\20261118-142033-flare-9f3ac1.png · 1254x1254 · 1812KB
 {
   "defaultModel": "flare",
   "providers": {
-    "ai-pixel": {
+    "openai": {
       "api": "openai",
-      "baseUrl": "https://api.ai-pixel.online/v1",
-      "apiKey": "$IMAGEGEN_API_KEY"
+      "baseUrl": "https://api.openai.com/v1",
+      "apiKey": "$OPENAI_API_KEY"
     }
   },
   "models": {
-    "flare": { "provider": "ai-pixel", "id": "gpt-image-2.6-flare", "quality": "medium" }
+    "flare": { "provider": "openai", "id": "gpt-image-2.6-flare", "quality": "medium" }
   },
   "defaultQuality": "medium",
   "defaultSize": "1024x1024",
@@ -40,7 +40,7 @@ D:\project\generated\20261118-142033-flare-9f3ac1.png · 1254x1254 · 1812KB
 
 `providers` is the whole credential story: one entry per vendor, each with its own `api`, `baseUrl` and `apiKey`. Nothing is inherited between entries and no other file is read — pi's `models.json` is not consulted at all. `apiKey` accepts a `$ENV_VAR` reference, so no secret has to be stored here; an unset reference counts as missing rather than being used literally.
 
-`baseUrl` must include the API version segment, for example `https://api.ai-pixel.online/v1`. The extension appends the image route to the URL path, preserves query parameters, and discards the fragment.
+`baseUrl` must include the API version segment, for example `https://api.openai.com/v1`. The extension appends the image route to the URL path, preserves query parameters, and discards the fragment.
 
 ### Providers
 
@@ -92,10 +92,10 @@ Keeping vendors apart is just two provider entries. This is the shape that runs 
 {
   "defaultModel": "nova",
   "providers": {
-    "ai-pixel": {
+    "openai": {
       "api": "openai",
-      "baseUrl": "https://api.ai-pixel.online/v1",
-      "apiKey": "$IMAGEGEN_API_KEY"
+      "baseUrl": "https://api.openai.com/v1",
+      "apiKey": "$OPENAI_API_KEY"
     },
     "sensenova": {
       "api": "sensenova",
@@ -104,14 +104,14 @@ Keeping vendors apart is just two provider entries. This is the shape that runs 
     }
   },
   "models": {
-    "flare":    { "provider": "ai-pixel",  "id": "gpt-image-2.6-flare",   "quality": "medium" },
-    "sunburst": { "provider": "ai-pixel",  "id": "gpt-image-2.6-sunburst", "quality": "high" },
+    "flare":    { "provider": "openai",    "id": "gpt-image-2.6-flare",   "quality": "medium" },
+    "sunburst": { "provider": "openai",    "id": "gpt-image-2.6-sunburst", "quality": "high" },
     "nova":     { "provider": "sensenova", "id": "sensenova-u1.6-lite",   "pricePerImage": 0 }
   }
 }
 ```
 
-A key never crosses providers: the `ai-pixel` key cannot reach `token.sensenova.cn`, because a model only ever sees the endpoint and key of the provider it names.
+A key never crosses providers: the `openai` key cannot reach `token.sensenova.cn`, because a model only ever sees the endpoint and key of the provider it names.
 
 ## Parameters
 
@@ -151,7 +151,7 @@ Measured against `token.sensenova.cn` on 2026-11-24 with `sensenova-u1.6-lite`:
 
 ## Provider quirks this handles
 
-Measured against `api-pixel.online` on 2026-11-18 with `gpt-image-2.6-*`:
+Measured against an OpenAI-compatible gateway on 2026-11-18 with `gpt-image-2.6-*`:
 
 - **Unknown parameter values are silently ignored, not rejected.** `size: "bogus"` and `quality: "bogus"` both returned a normal image. Everything is therefore validated locally before the request.
 - **Small sizes are rounded up.** `1024x1024` came back as `1254x1254` (the ~1.57 MP bucket), while `1024x1536` and `2048x2048` were honored exactly. The tool reports the real pixel size; do not assume the request was used verbatim.

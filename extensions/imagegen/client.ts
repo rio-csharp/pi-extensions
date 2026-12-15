@@ -35,6 +35,8 @@ export interface ImageRequest extends DialectRequest {
 export interface GeneratedImage {
 	/** Base64 image data as returned by the API. */
 	data: string;
+	/** Decoded image bytes, reused for sniffing, dimensions and writing. */
+	bytes: Uint8Array;
 	mimeType: string;
 }
 
@@ -44,7 +46,9 @@ export interface ImageResponse {
 	attempts: number;
 }
 
-const RETRYABLE_STATUS = new Set([401, 403, 408, 409, 425, 429, 500, 502, 503, 504]);
+const RETRYABLE_STATUS = new Set([408, 409, 425, 429, 500, 502, 503, 504]);
+// ai-pixel occasionally returns a transient 401/403 when requests overlap.
+const RETRY_AUTH_HOSTS = new Set(["api.ai-pixel.online"]);
 const MAX_ATTEMPTS = 3;
 const BASE_DELAY_MS = 1500;
 
@@ -192,7 +196,7 @@ function parsePayload(payload: unknown): ParsedResponse {
 			if (mimeType === "application/octet-stream") {
 				throw new ImageRequestError("response contains unsupported image data; expected PNG, JPEG, WebP, or GIF");
 			}
-			images.push({ data: base64, mimeType });
+			images.push({ data: base64, bytes, mimeType });
 			continue;
 		}
 		if (typeof url === "string" && url !== "") {
@@ -322,10 +326,13 @@ export async function requestImage(request: ImageRequest): Promise<ImageResponse
 			const detail = errorMessage(parsedBody, text);
 			const requestId = requestIdOf(response);
 			const suffix = requestId ? ` (request id ${requestId})` : "";
+			const retryable =
+				RETRYABLE_STATUS.has(response.status) ||
+				(RETRY_AUTH_HOSTS.has(endpoint.hostname) && (response.status === 401 || response.status === 403));
 			lastError = new ImageRequestError(
 				`HTTP ${response.status}: ${detail}${suffix}`,
 				response.status,
-				RETRYABLE_STATUS.has(response.status),
+				retryable,
 			);
 			if (attempt === MAX_ATTEMPTS || !lastError.retryable) break;
 			await delay(retryBaseDelay * 2 ** (attempt - 1), request.signal);

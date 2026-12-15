@@ -28,14 +28,14 @@ export function resolveOutputDir(cwd: string, outputDir: string): string {
 	if (trimmed === "") return resolve(cwd, "generated");
 	if (isAbsolute(trimmed)) return resolve(trimmed);
 	if (trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
-		return resolve(process.env.HOME ?? process.env.USERPROFILE ?? cwd, trimmed.slice(2));
+		const home = process.env.HOME ?? process.env.USERPROFILE ?? cwd;
+		return trimmed === "~" ? resolve(home) : resolve(home, trimmed.slice(2));
 	}
 	return resolve(cwd, trimmed);
 }
 
 export interface SavedImage {
 	path: string;
-	relativePath: string;
 	bytes: number;
 }
 
@@ -44,17 +44,17 @@ export async function saveImage(
 	dir: string,
 	alias: string,
 	mimeType: string,
-	base64: string,
+	bytes: Uint8Array,
 ): Promise<SavedImage> {
-	const buffer = Buffer.from(base64, "base64");
-	const bytes = buffer.byteLength;
+	const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const size = buffer.byteLength;
 	const extension = extensionFor(mimeType);
 	await mkdir(dir, { recursive: true });
 	const stem = `${timestamp()}-${safeSegment(alias)}-${Math.random().toString(36).slice(2, 8)}`;
 	const path = join(dir, `${stem}.${extension}`);
 	return withFileMutationQueue(path, async () => {
 		await writeFile(path, buffer, { flag: "wx" });
-		return { path, relativePath: path, bytes };
+		return { path, bytes: size };
 	});
 }
 

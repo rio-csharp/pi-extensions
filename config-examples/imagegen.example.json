@@ -1,10 +1,10 @@
 {
   "defaultModel": "flare",
   "providers": {
-    "ai-pixel": {
+    "openai": {
       "api": "openai",
-      "baseUrl": "https://your-relay.example/v1",
-      "apiKey": "$IMAGEGEN_API_KEY"
+      "baseUrl": "https://api.openai.com/v1",
+      "apiKey": "$OPENAI_API_KEY"
     },
     "sensenova": {
       "api": "sensenova",
@@ -19,13 +19,13 @@
   "timeoutSeconds": 900,
   "models": {
     "flare": {
-      "provider": "ai-pixel",
+      "provider": "openai",
       "id": "gpt-image-2.6-flare",
       "description": "Fast iteration: quicker and better at finished-looking layout; use it for drafts, variants and anything a user is waiting on.",
       "quality": "medium"
     },
     "sunburst": {
-      "provider": "ai-pixel",
+      "provider": "openai",
       "id": "gpt-image-2.6-sunburst",
       "description": "Slower but more literal: honors requested element placement, keeps finer detail and drifts less across multi-round edits; use it for final assets and careful edits.",
       "quality": "high"

@@ -182,8 +182,19 @@ test("requestImage retries transient failures and reports attempts", async () =>
 		});
 	}) as typeof fetch;
 
-	const result = await requestImage(baseRequest({ fetchImpl }));
+	const result = await requestImage(baseRequest({ fetchImpl, baseUrl: "https://api.ai-pixel.online/v1" }));
 	assert.equal(result.attempts, 3);
+});
+
+test("requestImage does not retry auth failures on other hosts", async () => {
+	let calls = 0;
+	const fetchImpl = (async () => {
+		calls += 1;
+		return new Response(JSON.stringify({ error: { message: "Incorrect API key" } }), { status: 401 });
+	}) as typeof fetch;
+
+	await assert.rejects(() => requestImage(baseRequest({ fetchImpl })), /HTTP 401/);
+	assert.equal(calls, 1);
 });
 
 test("requestImage does not retry client errors", async () => {
@@ -388,8 +399,8 @@ test("requestImage does not replay a generation after a response body read failu
 test("saveImage writes a unique file and loadReferenceImages validates input", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "imagegen-files-"));
 	try {
-		const first = await saveImage(dir, "flare", "image/png", pngBytes(1024, 1024).toString("base64"));
-		const second = await saveImage(dir, "flare", "image/png", pngBytes(1024, 1024).toString("base64"));
+		const first = await saveImage(dir, "flare", "image/png", pngBytes(1024, 1024));
+		const second = await saveImage(dir, "flare", "image/png", pngBytes(1024, 1024));
 		assert.notEqual(first.path, second.path);
 		assert.match(first.path, /flare-[a-z0-9]+\.png$/);
 		assert.equal(first.bytes, 33);

@@ -87,11 +87,10 @@ function notifyConfigWarning(ctx: ExtensionContext | undefined, warning: string)
 }
 
 function imageTextLine(image: GeneratedImage, path: string, index: number, total: number): string {
-	const bytes = Buffer.from(image.data, "base64");
-	const dimensions = readDimensions(bytes);
+	const dimensions = readDimensions(image.bytes);
 	const size = dimensions ? `${dimensions.width}x${dimensions.height}` : "unknown size";
 	const prefix = total > 1 ? `${index + 1}/${total}. ` : "";
-	return `${prefix}${path} · ${size} · ${(bytes.byteLength / 1024).toFixed(0)}KB`;
+	return `${prefix}${path} · ${size} · ${(image.bytes.byteLength / 1024).toFixed(0)}KB`;
 }
 
 interface CompletedImageJob {
@@ -116,12 +115,12 @@ async function generate(
 	const saved: SavedImage[] = [];
 	for (const image of result.images) {
 		signal.throwIfAborted();
-		saved.push(await saveImage(dir, alias, image.mimeType, image.data));
+		saved.push(await saveImage(dir, alias, image.mimeType, image.bytes));
 	}
 
 	const elapsedMs = Date.now() - startedAt;
 	const first = result.images[0]!;
-	const dimensions = readDimensions(Buffer.from(first.data, "base64"));
+	const dimensions = readDimensions(first.bytes);
 	const costUsd = imageCostUsd(pricePerImage, result.images.length);
 	const header = formatResultHeader({
 		modelId: request.model,
@@ -135,7 +134,7 @@ async function generate(
 	return {
 		content: [
 			{ type: "text", text: [header, ...lines].join("\n") },
-			...result.images.map((image): ImageContent => ({ type: "image", ...image })),
+			...result.images.map((image): ImageContent => ({ type: "image", data: image.data, mimeType: image.mimeType })),
 		],
 		paths: saved.map((image) => image.path),
 		details: {
