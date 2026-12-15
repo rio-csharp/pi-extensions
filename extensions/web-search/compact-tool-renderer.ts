@@ -21,6 +21,7 @@ const ROW_TICK_MS = 100;
 
 export interface CompactRenderState {
 	calledAt?: number;
+	calledAtText?: string;
 	startedAt?: number;
 	finishedAt?: number;
 	outputLines?: number;
@@ -58,6 +59,8 @@ class EmptyComponent implements Component {
 
 	invalidate(): void {}
 }
+
+const EMPTY_COMPONENT = new EmptyComponent();
 
 function formatClock(timestamp: number): string {
 	return new Date(timestamp).toLocaleTimeString(undefined, {
@@ -105,6 +108,7 @@ export function createCompactRenderer(
 		const state = context.state;
 		const now = Date.now();
 		state.calledAt ??= now;
+		state.calledAtText ??= formatClock(state.calledAt);
 		if (context.executionStarted) state.startedAt ??= now;
 		if (!context.isPartial) state.finishedAt ??= now;
 
@@ -137,7 +141,7 @@ export function createCompactRenderer(
 			);
 		}
 
-		const timestamp = theme.fg("dim", `[${formatClock(state.calledAt)}]`);
+		const timestamp = theme.fg("dim", `[${state.calledAtText}]`);
 		const toolName = theme.fg("toolTitle", theme.bold(name));
 		const prefix = `${timestamp} ${icon} ${toolName}${status}`;
 		const invocation = formatInvocation(args, theme);
@@ -171,7 +175,7 @@ export function createCompactRenderer(
 			options.observeResult?.(result, renderOptions, context.state);
 			updateCallText(context.args, theme, context);
 			if (!renderOptions.expanded) {
-				return context.lastComponent instanceof EmptyComponent ? context.lastComponent : new EmptyComponent();
+				return context.lastComponent instanceof EmptyComponent ? context.lastComponent : EMPTY_COMPONENT;
 			}
 			const color = context.isError ? "error" : "toolOutput";
 			const output = result.content

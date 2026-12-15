@@ -9,9 +9,9 @@ const theme = {
 } as Theme;
 
 test("compact web rows reveal results and errors only when expanded", () => {
-	const renderer = createCompactRenderer("web_fetch", () => "https://example.com/");
+	const renderer = createCompactRenderer("web_search", () => "example query");
 	const context: Parameters<typeof renderer.renderResult>[3] = {
-		args: { url: "https://example.com/" },
+		args: { query: "example query" },
 		toolCallId: "test",
 		invalidate() {},
 		lastComponent: undefined,
@@ -37,7 +37,7 @@ test("compact web rows reveal results and errors only when expanded", () => {
 	};
 
 	const header = renderer.renderCall(context.args, theme, context);
-	assert.match(header.render(80).join("\n"), /web_fetch.*example\.com/);
+	assert.match(header.render(80).join("\n"), /web_search.*example/);
 	assert.deepEqual(render(false), []);
 	assert.deepEqual(render(true), ["Title", "Body", "More"]);
 	assert.deepEqual(render(false), []);

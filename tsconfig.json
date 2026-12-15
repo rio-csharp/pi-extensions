@@ -20,6 +20,6 @@
     "extensions/provider-balance/**/*.ts",
     "extensions/subagent/**/*.ts",
     "extensions/tps-stats/**/*.ts",
-    "extensions/web/**/*.ts"
+    "extensions/web-search/**/*.ts"
   ]
 }
