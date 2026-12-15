@@ -2,7 +2,7 @@
 
 Compacts the conversation rendering of pi's tools and adds live activity feedback:
 
-- **built-in-tools** — overrides the default renderers for tools like `read`/`bash`/`edit` into single-line summaries
+- **built-in-tools** — overrides the default renderers for tools like `read`/`bash`/`edit` into compact rows capped at 3 display lines
 - **codemode** — the same treatment for `codemode`: one line with the script's first meaningful line and its line count, instead of the whole script
 - **thinking-renderer** — rolling display of the model's thinking output
 - **working-status** — a live status line while the agent is working

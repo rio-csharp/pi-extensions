@@ -13,6 +13,7 @@ test("summarizes the script's first meaningful line with a line count", () => {
 	assert.equal(formatCodemodeInvocation({ code: "const a = 1;\nreturn a;" }, identityTheme), "const a = 1; · 2 lines");
 	assert.equal(formatCodemodeInvocation({ code: "\n\n  return 1;  " }, identityTheme), "return 1;");
 	assert.equal(formatCodemodeInvocation({ code: "// @options: {\"maxCalls\":5}\nreturn 1;" }, identityTheme), "{\"maxCalls\":5} · 2 lines");
+	assert.equal(formatCodemodeInvocation({ code: "\r\nconst a = 1;\r\n\r\nreturn a;\r\n" }, identityTheme), "const a = 1; · 3 lines");
 	assert.equal(formatCodemodeInvocation({ code: "single" }, identityTheme), "single");
 });
 

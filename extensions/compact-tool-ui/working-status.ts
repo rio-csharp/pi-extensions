@@ -1,12 +1,8 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { formatElapsed } from "./format.ts";
 
 const WORKING_TICK_MS = 250;
 const INITIAL_STAGE = "Preparing model request";
-
-function formatElapsed(milliseconds: number): string {
-	if (milliseconds < 1000) return `${Math.max(0, Math.round(milliseconds))}ms`;
-	return `${(milliseconds / 1000).toFixed(1)}s`;
-}
 
 export function registerWorkingStatus(pi: ExtensionAPI): void {
 	let ticker: ReturnType<typeof setInterval> | undefined;
@@ -24,10 +20,9 @@ export function registerWorkingStatus(pi: ExtensionAPI): void {
 
 	const setStage = (label: string, ctx?: ExtensionContext) => {
 		if (ctx) currentContext = ctx;
-		if (stage !== label) {
-			stage = label;
-			stageStartedAt = Date.now();
-		}
+		if (stage === label) return;
+		stage = label;
+		stageStartedAt = Date.now();
 		updateMessage();
 	};
 
@@ -44,6 +39,7 @@ export function registerWorkingStatus(pi: ExtensionAPI): void {
 	};
 
 	const finishAgent = (ctx: ExtensionContext) => {
+		if (!agentRunning) return;
 		agentRunning = false;
 		activeToolIds.clear();
 		stopTicker();
@@ -117,6 +113,7 @@ export function registerWorkingStatus(pi: ExtensionAPI): void {
 	pi.on("tool_execution_start", (event, ctx) => {
 		currentContext = ctx;
 		activeToolIds.add(event.toolCallId);
+		stopTicker();
 		ctx.ui.setWorkingVisible(false);
 	});
 
@@ -125,6 +122,7 @@ export function registerWorkingStatus(pi: ExtensionAPI): void {
 		activeToolIds.delete(event.toolCallId);
 		if (activeToolIds.size === 0 && agentRunning) {
 			ctx.ui.setWorkingVisible(true);
+			startTicker();
 			setStage("Tool completed; waiting for model", ctx);
 		}
 	});
@@ -133,6 +131,7 @@ export function registerWorkingStatus(pi: ExtensionAPI): void {
 	pi.on("agent_settled", (_event, ctx) => finishAgent(ctx));
 
 	pi.on("session_shutdown", () => {
+		agentRunning = false;
 		stopTicker();
 		activeToolIds.clear();
 		currentContext = undefined;

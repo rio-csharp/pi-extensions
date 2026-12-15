@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
+import { homedir } from "node:os";
+import { sep } from "node:path";
 import test from "node:test";
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { Text, visibleWidth } from "@earendil-works/pi-tui";
 import { countOutputLines } from "./built-in-tools.ts";
 import compactToolUi from "./index.ts";
 import {
-	CompactInvocationComponent,	EXPAND_AFFORDANCE,	createCompactRenderer,
+	CompactInvocationComponent,
+	EXPAND_AFFORDANCE,
+	createCompactRenderer,
 	type CompactRenderState,
 } from "./compact-tool-renderer.ts";
 
@@ -68,6 +72,7 @@ test("counts shell output lines without a trailing newline artifact", () => {
 type RegisteredTool = {
 	name: string;
 	renderCall?: (args: Record<string, unknown>, theme: Theme, context: any) => unknown;
+	outputSchema?: unknown;
 };
 
 test("marks rows that can expand and keeps the header visible when they are open", () => {
@@ -262,5 +267,53 @@ test("all overridden built-in tools use the shared capped renderer without mutat
 		assert(lines.length <= 3, `${name} rendered ${lines.length} lines`);
 		assert(lines.every((line) => visibleWidth(line) <= 16), `${name} rendered an over-wide line`);
 		assert.deepEqual(args, originalArgs, `${name} arguments were mutated while rendering`);
+	}
+
+	for (const name of ["read", "bash", "powershell"]) {
+		assert(tools.get(name)?.outputSchema, `${name} lost its outputSchema`);
+	}
+
+	const sibling = `${homedir()}2${sep}file`;
+	const readComponent = tools.get("read")!.renderCall!({ path: sibling }, identityTheme, callContext({ path: sibling }));
+	assert((readComponent as CompactInvocationComponent).render(200).join("").includes(sibling));
+});
+
+test("observes results even while expanded", () => {
+	let observed = 0;
+	const full = { render: () => ["FULL"], invalidate() {} };
+	const renderer = createCompactRenderer("bash", () => "command", {
+		observeResult: () => observed++,
+		expanded: () => ({ renderCall: () => full, renderResult: () => full }),
+	});
+	try {
+		const context = { ...callContext({}), expanded: true, isPartial: true };
+		const expanded = renderer.renderResult({}, { isPartial: true }, identityTheme, context as never);
+		expanded.render(80);
+		assert.equal(observed, 1);
+	} finally {
+		renderer.dispose();
+	}
+});
+
+test("caches invocation text while args and theme are unchanged", () => {
+	let formatCalls = 0;
+	const renderer = createCompactRenderer("test", (args) => {
+		formatCalls++;
+		return String(args.value);
+	});
+	try {
+		const context = callContext({ value: "first" });
+		context.isPartial = true;
+		const first = renderer.renderCall(context.args, identityTheme, context as never);
+		first.render(80);
+		const second = renderer.renderCall(context.args, identityTheme, context as never);
+		second.render(80);
+		assert.equal(formatCalls, 1);
+
+		const nextArgs = { value: "second" };
+		renderer.renderCall(nextArgs, identityTheme, { ...context, args: nextArgs } as never).render(80);
+		assert.equal(formatCalls, 2);
+	} finally {
+		renderer.dispose();
 	}
 });

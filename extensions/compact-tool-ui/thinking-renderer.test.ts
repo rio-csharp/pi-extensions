@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { HIDDEN_THINKING_LABEL, registerThinkingRenderer } from "./thinking-renderer.ts";
 
 type MarkdownTransformer = (
@@ -64,4 +65,15 @@ test("leaves non-thinking Markdown unchanged", () => {
 		}),
 		"first\nsecond",
 	);
+});
+
+test("truncates the latest thinking line to the available width", () => {
+	const transform = getTransformer();
+	const result = transform("alpha beta gamma", {
+		messageType: "assistant-thinking",
+		isStreaming: true,
+		availableWidth: 5,
+	});
+	assert(visibleWidth(result) <= 5);
+	assert(result.includes("…"));
 });

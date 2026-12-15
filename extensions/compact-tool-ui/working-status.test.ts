@@ -95,3 +95,20 @@ test("tracks context, provider, stream, and tool stages", () => {
 		harness.emit("session_shutdown");
 	}
 });
+
+test("does not refresh the working message for repeated deltas in the same stage", () => {
+	const harness = createHarness();
+	try {
+		harness.emit("agent_start");
+		const payload = {
+			message: { role: "assistant", content: [] },
+			assistantMessageEvent: { type: "text_delta" },
+		};
+		harness.emit("message_update", payload);
+		const countAfterStageChange = harness.messages.length;
+		for (let i = 0; i < 5; i++) harness.emit("message_update", payload);
+		assert.equal(harness.messages.length, countAfterStageChange);
+	} finally {
+		harness.emit("session_shutdown");
+	}
+});

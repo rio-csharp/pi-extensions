@@ -1,6 +1,6 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import {
 	CONFIG_DIR_NAME,
 	createBashToolDefinition,
@@ -34,11 +34,19 @@ interface ToolSettings {
 	};
 }
 
+const jsonCache = new Map<string, { mtimeMs: number; value: Record<string, any> }>();
+
 function readJson(path: string): Record<string, any> {
 	try {
-		const value = JSON.parse(readFileSync(path, "utf8"));
-		return value && typeof value === "object" ? value : {};
+		const mtimeMs = statSync(path).mtimeMs;
+		const cached = jsonCache.get(path);
+		if (cached?.mtimeMs === mtimeMs) return cached.value;
+		const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+		const value = parsed && typeof parsed === "object" ? (parsed as Record<string, any>) : {};
+		jsonCache.set(path, { mtimeMs, value });
+		return value;
 	} catch {
+		jsonCache.delete(path);
 		return {};
 	}
 }
@@ -99,7 +107,8 @@ function createDefinition(name: ToolName, cwd: string, settings: ToolSettings): 
 function displayPath(value: unknown): string {
 	if (typeof value !== "string" || value.length === 0) return "...";
 	const home = homedir();
-	return value.startsWith(home) ? `~${value.slice(home.length)}` : value;
+	if (value === home) return "~";
+	return value.startsWith(home + sep) ? `~${value.slice(home.length)}` : value;
 }
 
 function quote(value: unknown): string {
@@ -125,7 +134,7 @@ function formatInvocation(name: ToolName, args: Record<string, any>, theme: Them
 		case "write": {
 			const path = displayPath(args.path ?? args.file_path);
 			if (typeof args.content !== "string") return path;
-			const lines = args.content.length === 0 ? 0 : args.content.split("\n").length;
+			const lines = countOutputLines(args.content);
 			return `${path}${theme.fg("dim", ` · ${lines} lines`)}`;
 		}
 
@@ -168,9 +177,18 @@ export function getTextResult(result: any): string {
 
 export function countOutputLines(text: string): number {
 	if (!text) return 0;
-	const normalized = text.replace(/\r\n|\r/g, "\n");
-	const lineCount = normalized.split("\n").length;
-	return normalized.endsWith("\n") ? lineCount - 1 : lineCount;
+	let lines = 1;
+	for (let i = 0; i < text.length; i++) {
+		const code = text.charCodeAt(i);
+		if (code === 13) {
+			lines++;
+			if (text.charCodeAt(i + 1) === 10) i++;
+		} else if (code === 10) {
+			lines++;
+		}
+	}
+	const last = text.charCodeAt(text.length - 1);
+	return last === 10 || last === 13 ? lines - 1 : lines;
 }
 
 export function registerCompactBuiltInTools(pi: ExtensionAPI): void {
@@ -179,6 +197,10 @@ export function registerCompactBuiltInTools(pi: ExtensionAPI): void {
 
 	for (const name of TOOL_NAMES) {
 		const original = createDefinition(name, process.cwd(), initialSettings);
+		const expanded: ExpandedRenderers = {
+			renderCall: original.renderCall as ExpandedRenderers["renderCall"],
+			renderResult: original.renderResult as ExpandedRenderers["renderResult"],
+		};
 		const renderer = createCompactRenderer(name, (args, theme) => formatInvocation(name, args, theme), {
 			observeResult:
 				name === "bash" || name === "powershell"
@@ -186,23 +208,12 @@ export function registerCompactBuiltInTools(pi: ExtensionAPI): void {
 							if (options.isPartial) state.outputLines = countOutputLines(getTextResult(result));
 						}
 					: undefined,
-			expanded: () => ({
-				renderCall: original.renderCall as ExpandedRenderers["renderCall"],
-				renderResult: original.renderResult as ExpandedRenderers["renderResult"],
-			}),
+			expanded: () => expanded,
 		});
 		renderers.push(renderer);
 
 		pi.registerTool({
-			name,
-			label: original.label,
-			description: original.description,
-			promptSnippet: original.promptSnippet,
-			promptGuidelines: original.promptGuidelines,
-			parameters: original.parameters,
-			constrainedSampling: original.constrainedSampling,
-			prepareArguments: original.prepareArguments,
-			executionMode: original.executionMode,
+			...original,
 			renderShell: renderer.renderShell,
 			renderCall: renderer.renderCall,
 			renderResult: renderer.renderResult,

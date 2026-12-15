@@ -11,14 +11,33 @@ function summarize(line: string): string {
 	return text.length > MAX_INVOCATION_CHARS ? `${text.slice(0, MAX_INVOCATION_CHARS)}...` : text;
 }
 
+function firstMeaningfulLine(code: string): { text: string; lines: number } {
+	let firstLine = "";
+	let lineCount = 0;
+	let pendingBlank = 0;
+	let start = 0;
+	for (let i = 0; i <= code.length; i++) {
+		const codeUnit = i < code.length ? code.charCodeAt(i) : -1;
+		if (codeUnit !== -1 && codeUnit !== 13 && codeUnit !== 10) continue;
+		const line = code.slice(start, i).trim();
+		if (line) {
+			if (!firstLine) firstLine = line;
+			lineCount += pendingBlank + 1;
+			pendingBlank = 0;
+		} else if (firstLine) {
+			pendingBlank++;
+		}
+		if (codeUnit === 13 && code.charCodeAt(i + 1) === 10) i++;
+		start = i + 1;
+	}
+	return { text: firstLine, lines: lineCount };
+}
+
 export function formatCodemodeInvocation(args: Record<string, any>, theme: Theme): string {
-	const raw = typeof args?.code === "string" ? args.code.replace(/\r\n?/g, "\n") : "";
-	const lines = raw.split("\n");
-	while (lines.length > 0 && !lines[0]!.trim()) lines.shift();
-	while (lines.length > 0 && !lines[lines.length - 1]!.trim()) lines.pop();
-	const firstLine = lines[0]?.trim();
+	const raw = typeof args?.code === "string" ? args.code : "";
+	const { text: firstLine, lines } = firstMeaningfulLine(raw);
 	if (!firstLine) return "...";
-	const suffix = lines.length > 1 ? theme.fg("dim", ` · ${lines.length} lines`) : "";
+	const suffix = lines > 1 ? theme.fg("dim", ` · ${lines} lines`) : "";
 	return `${summarize(firstLine)}${suffix}`;
 }
 

@@ -6,6 +6,7 @@ import {
 	wrapTextWithAnsi,
 	type Component,
 } from "@earendil-works/pi-tui";
+import { formatElapsed } from "./format.ts";
 
 interface ToolRenderContext<TState, TArgs> {
 	args: TArgs;
@@ -27,10 +28,12 @@ const ROW_TICK_MS = 100;
 
 export interface CompactRenderState {
 	calledAt?: number;
+	calledAtText?: string;
 	startedAt?: number;
 	finishedAt?: number;
 	outputLines?: number;
 	callComponent?: CompactInvocationComponent;
+	invocationCache?: { args: Record<string, any>; theme: Theme; text: string };
 	expanded?: ExpandedRenderState;
 }
 
@@ -88,6 +91,7 @@ class EmptyComponent implements Component {
 	invalidate(): void {}
 }
 
+const EMPTY_COMPONENT = new EmptyComponent();
 const MAX_INVOCATION_LINES = 3;
 const ELLIPSIS = "...";
 const COLLAPSED_GLYPH = "▸";
@@ -101,15 +105,17 @@ function normalizeInvocation(invocation: string): string {
 	return normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized;
 }
 
-function layoutInvocation(prefix: string, invocation: string): {
+function layoutInvocation(prefix: string, invocation: string, width: number): {
 	text: string;
 	continuationIndent: number;
 } {
-	const lines = normalizeInvocation(invocation).split("\n");
+	const lines = normalizeInvocation(invocation).split("\n", MAX_INVOCATION_LINES + 1);
 	const continuationIndent = visibleWidth(prefix) + 3;
 	const indent = " ".repeat(continuationIndent);
+	const maxLineWidth = Math.max(1, width * (MAX_INVOCATION_LINES + 1) * 2);
+	const limitLine = (line: string) => truncateToWidth(line.replace(/\t/g, "   "), maxLineWidth, "");
 	return {
-		text: `${prefix} · ${lines[0] ?? ""}${lines.slice(1).map((line) => `\n${indent}${line}`).join("")}`,
+		text: `${prefix} · ${limitLine(lines[0] ?? "")}${lines.slice(1).map((line) => `\n${indent}${limitLine(line)}`).join("")}`,
 		continuationIndent,
 	};
 }
@@ -148,8 +154,8 @@ export class CompactInvocationComponent implements Component {
 		const renderWidth = Math.max(1, Math.floor(width));
 		if (this.cachedLines && this.cachedWidth === renderWidth) return this.cachedLines;
 
-		const { text, continuationIndent } = layoutInvocation(this.prefix, this.invocation);
-		const wrapped = wrapTextWithAnsi(text.replace(/\t/g, "   "), renderWidth);
+		const { text, continuationIndent } = layoutInvocation(this.prefix, this.invocation, renderWidth);
+		const wrapped = wrapTextWithAnsi(text, renderWidth);
 		const lines = capInvocationLines(wrapped, continuationIndent, renderWidth);
 
 		this.cachedWidth = renderWidth;
@@ -170,11 +176,6 @@ function formatClock(timestamp: number): string {
 		second: "2-digit",
 		hour12: false,
 	});
-}
-
-function formatElapsed(milliseconds: number): string {
-	if (milliseconds < 1000) return `${Math.max(0, Math.round(milliseconds))}ms`;
-	return `${(milliseconds / 1000).toFixed(1)}s`;
 }
 
 export function createCompactRenderer(
@@ -209,7 +210,8 @@ export function createCompactRenderer(
 	): CompactInvocationComponent => {
 		const state = context.state;
 		const now = Date.now();
-		state.calledAt ??= now;
+		const calledAt = (state.calledAt ??= now);
+		state.calledAtText ??= formatClock(calledAt);
 		if (context.executionStarted) state.startedAt ??= now;
 		if (!context.isPartial) state.finishedAt ??= now;
 
@@ -242,10 +244,14 @@ export function createCompactRenderer(
 			);
 		}
 
-		const timestamp = theme.fg("dim", `[${formatClock(state.calledAt)}]`);
+		const timestamp = theme.fg("dim", `[${state.calledAtText}]`);
 		const toolName = theme.fg("toolTitle", theme.bold(name));
 		const prefix = `${timestamp} ${icon} ${toolName}${status}`;
-		const invocation = formatInvocation(args, theme);
+		const invocationCache = state.invocationCache;
+		const invocation =
+			invocationCache && invocationCache.args === args && invocationCache.theme === theme
+				? invocationCache.text
+				: (state.invocationCache = { args, theme, text: formatInvocation(args, theme) }).text;
 		const affordance = expandable ? `${theme.fg("dim", context.expanded ? EXPANDED_GLYPH : COLLAPSED_GLYPH)} ` : "";
 
 		let component = state.callComponent;
@@ -308,6 +314,7 @@ export function createCompactRenderer(
 		},
 
 		renderResult(result, renderOptions, theme, context) {
+			options.observeResult?.(result, renderOptions, context.state);
 			const delegate = context.expanded ? options.expanded?.() : undefined;
 			if (delegate?.renderResult) {
 				// The header belongs to the call slot, which pi renders above this one; adding it here
@@ -316,10 +323,9 @@ export function createCompactRenderer(
 					delegate.renderResult!(result, renderOptions, theme, expandedContext),
 				);
 			}
-			options.observeResult?.(result, renderOptions, context.state);
 			updateCallText(context.args, theme, context, hasExpandedView());
 			// Return an empty result slot when collapsed, regardless of the previous expanded result.
-			return new EmptyComponent();
+			return EMPTY_COMPONENT;
 		},
 
 		dispose() {

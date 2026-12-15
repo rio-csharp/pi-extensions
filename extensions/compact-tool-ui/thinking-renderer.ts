@@ -5,11 +5,24 @@ import { truncateToWidth } from "@earendil-works/pi-tui";
 export const HIDDEN_THINKING_LABEL = "▸ thinking";
 
 function latestThinkingLine(markdown: string, availableWidth: number): string {
-	const lines = markdown
-		.split(/\r\n|\r|\n/)
-		.map((line) => line.trim())
-		.filter(Boolean);
-	const latest = lines.at(-1) ?? "";
+	let end = markdown.length;
+	let latest = "";
+	while (end > 0) {
+		let start = end;
+		while (start > 0) {
+			const code = markdown.charCodeAt(start - 1);
+			if (code === 10 || code === 13) break;
+			start--;
+		}
+		latest = markdown.slice(start, end).trim();
+		if (latest) break;
+		end = start;
+		while (end > 0) {
+			const code = markdown.charCodeAt(end - 1);
+			if (code !== 10 && code !== 13) break;
+			end--;
+		}
+	}
 	return truncateToWidth(latest, Math.max(1, availableWidth), "…");
 }
 
