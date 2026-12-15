@@ -8,7 +8,7 @@ Strips hostile characters from the results of the built-in MCP integration's too
 - bidi override and isolate characters (U+202A–U+202E, U+2060–U+206F, the Trojan Source vectors)
 - BOM (U+FEFF)
 
-Text is NFC-normalized. Newlines, carriage returns, and tabs are kept; nothing is truncated, so codemode scripts still receive full results. `structuredContent` is sanitized alongside `content`, because replacing `content` alone would drop it.
+Text is NFC-normalized. Newlines, carriage returns, and tabs are kept; nothing is truncated, so codemode scripts still receive full results. `structuredContent` is sanitized alongside `content`, including its object keys, because replacing `content` alone would drop it.
 
 The built-in MCP support already strips ANSI sequences for display; this extension extends that protection to the model-facing content and the invisible-character vectors.
 

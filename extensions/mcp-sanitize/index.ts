@@ -7,12 +7,15 @@ const MCP_RESOURCE_TOOLS = new Set([
 	"read_mcp_resource",
 ]);
 
+// CSI, single-character ESC sequences, and OSC (terminated by BEL or ST).
+const ANSI_PATTERN = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1B\\))/g;
+// C0 controls except LF/CR/TAB, C1 controls, zero-width and bidi controls, BOM.
+const UNSAFE_CHARACTER_PATTERN =
+	/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+
 function isMcpTool(name: string): boolean {
 	return name.startsWith(MCP_TOOL_PREFIX) || MCP_RESOURCE_TOOLS.has(name);
 }
-
-// CSI, single-character ESC sequences, and OSC (terminated by BEL or ST).
-const ANSI_PATTERN = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1B\\))/g;
 
 /**
  * Removes sequences a remote MCP server could abuse: ANSI escape sequences,
@@ -23,46 +26,71 @@ const ANSI_PATTERN = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1
  * already bounds model-facing output, and codemode scripts need full results.
  */
 export function sanitizeText(value: string): string {
-	let output = "";
-	for (const character of value.replace(ANSI_PATTERN, "").normalize("NFC")) {
-		const codePoint = character.codePointAt(0)!;
-		if (
-			(codePoint < 0x20 && character !== "\n" && character !== "\r" && character !== "\t") ||
-			(codePoint >= 0x7f && codePoint <= 0x9f) ||
-			(codePoint >= 0x200b && codePoint <= 0x200f) ||
-			(codePoint >= 0x202a && codePoint <= 0x202e) ||
-			(codePoint >= 0x2060 && codePoint <= 0x206f) ||
-			codePoint === 0xfeff
-		) {
-			continue;
-		}
-		output += character;
-	}
-	return output;
+	return value
+		.replace(ANSI_PATTERN, "")
+		.normalize("NFC")
+		.replace(UNSAFE_CHARACTER_PATTERN, "");
 }
 
 function sanitizeValue(value: unknown): unknown {
 	if (typeof value === "string") return sanitizeText(value);
-	if (Array.isArray(value)) return value.map(sanitizeValue);
+	if (Array.isArray(value)) {
+		let changed = false;
+		const entries = value.map((entry) => {
+			const sanitized = sanitizeValue(entry);
+			if (sanitized !== entry) changed = true;
+			return sanitized;
+		});
+		return changed ? entries : value;
+	}
 	if (value !== null && typeof value === "object") {
-		// Define own data properties without invoking inherited setters such as __proto__.
-		return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, sanitizeValue(entry)]));
+		let changed = false;
+		const entries = Object.entries(value).map(([key, entry]) => {
+			const sanitizedKey = sanitizeText(key);
+			const sanitizedEntry = sanitizeValue(entry);
+			if (sanitizedKey !== key || sanitizedEntry !== entry) changed = true;
+			return [sanitizedKey, sanitizedEntry] as const;
+		});
+		// Object.fromEntries defines own data properties without invoking inherited
+		// setters, so keys such as "__proto__" stay inert data.
+		return changed ? Object.fromEntries(entries) : value;
 	}
 	return value;
+}
+
+function sanitizeContent(event: ToolResultEvent): ToolResultEventResult["content"] | undefined {
+	let changed = false;
+	const content = event.content.map((block) => {
+		if (block.type !== "text") return block;
+		const text = sanitizeText(block.text);
+		if (text === block.text) return block;
+		changed = true;
+		return { ...block, text };
+	});
+	return changed ? content : undefined;
 }
 
 export default function mcpSanitize(pi: ExtensionAPI): void {
 	pi.on("tool_result", (event: ToolResultEvent): ToolResultEventResult | undefined => {
 		if (!isMcpTool(event.toolName)) return undefined;
-		const result: ToolResultEventResult = {
-			content: event.content.map((block) =>
-				block.type === "text" ? { ...block, text: sanitizeText(block.text) } : block,
-			),
-		};
-		// Replacing content without structuredContent drops it, and codemode
-		// scripts read structuredContent, so sanitize and return it too.
-		if (event.structuredContent !== undefined) {
-			result.structuredContent = sanitizeValue(event.structuredContent) as ToolResultEventResult["structuredContent"];
+
+		const content = sanitizeContent(event);
+		const sanitizedStructuredContent =
+			event.structuredContent === undefined
+				? undefined
+				: sanitizeValue(event.structuredContent);
+		const structuredContentChanged =
+			sanitizedStructuredContent !== undefined &&
+			sanitizedStructuredContent !== event.structuredContent;
+
+		if (content === undefined && !structuredContentChanged) return undefined;
+
+		const result: ToolResultEventResult = {};
+		if (content !== undefined) result.content = content;
+		// Replacing content without returning structuredContent drops it, so keep it
+		// whenever content changes; if only structuredContent changed, omit content.
+		if (event.structuredContent !== undefined && (content !== undefined || structuredContentChanged)) {
+			result.structuredContent = sanitizedStructuredContent as ToolResultEventResult["structuredContent"];
 		}
 		return result;
 	});

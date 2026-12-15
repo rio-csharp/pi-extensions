@@ -79,11 +79,21 @@ test("handler covers MCP resource tools", () => {
 	}
 });
 
-test("handler leaves image blocks untouched", () => {
+test("handler leaves clean results untouched", () => {
 	const handler = createHarness();
 	const image = { type: "image", data: "aGVsbG8=", mimeType: "image/png" };
-	const result = handler(mcpEvent({ content: [image] }));
-	assert.deepEqual(result.content[0], image);
+	assert.equal(handler(mcpEvent({ content: [image] })), undefined);
+	assert.equal(handler(mcpEvent({ structuredContent: { clean: "ok" } })), undefined);
+});
+
+test("handler preserves image blocks when sanitizing text", () => {
+	const handler = createHarness();
+	const image = { type: "image", data: "aGVsbG8=", mimeType: "image/png" };
+	const result = handler(
+		mcpEvent({ content: [image, { type: "text", text: `evil${ZWSP}` }] }),
+	);
+	assert.equal(result.content[0], image);
+	assert.equal(result.content[1].text, "evil");
 });
 
 test("handler sanitizes structuredContent deeply and keeps it", () => {
@@ -115,6 +125,42 @@ test("structuredContent preserves special own JSON keys as data properties", () 
 	}
 	assert.equal(structuredContent.label, undefined);
 	assert.equal(input.__proto__.label, `a${ZWSP}b`);
+});
+
+test("handler sanitizes structuredContent object keys", () => {
+	const handler = createHarness();
+	const result = handler(
+		mcpEvent({
+			structuredContent: {
+				[`bad${ZWSP}key`]: { [`nested${RLO}`]: `value${BEL}` },
+			},
+		}),
+	);
+	assert.deepEqual(result.structuredContent, { badkey: { nested: "value" } });
+});
+
+test("handler preserves clean structuredContent when content changes", () => {
+	const handler = createHarness();
+	const result = handler(
+		mcpEvent({
+			content: [{ type: "text", text: `a${ZWSP}b` }],
+			structuredContent: { clean: "ok" },
+		}),
+	);
+	assert.equal(result.content[0].text, "ab");
+	assert.deepEqual(result.structuredContent, { clean: "ok" });
+});
+
+test("handler returns only structuredContent when content is clean", () => {
+	const handler = createHarness();
+	const result = handler(
+		mcpEvent({
+			content: [{ type: "text", text: "clean" }],
+			structuredContent: { bad: `a${ZWSP}b` },
+		}),
+	);
+	assert.equal(result.content, undefined);
+	assert.deepEqual(result.structuredContent, { bad: "ab" });
 });
 
 test("handler sanitizes error results too", () => {
