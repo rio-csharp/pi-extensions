@@ -2,7 +2,7 @@ import { type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-cod
 import { sliceByColumn, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 
-const INLINE_KEYS = ["relay-balance", "kimi-usage", "opendesign-usage", "tps"];
+const INLINE_KEYS = ["provider-balance", "kimi-usage", "opendesign-usage", "tps"];
 const ROW_PREFIX = "footer-row-";
 const ROW_MARKER = "\u200B";
 const MARQUEE_GAP = "   ";

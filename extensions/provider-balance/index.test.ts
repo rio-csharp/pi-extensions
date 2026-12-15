@@ -14,7 +14,7 @@ function deferred<T>() {
 }
 
 async function setup(t: TestContext) {
-	const dir = mkdtempSync(join(tmpdir(), "relay-balance-"));
+	const dir = mkdtempSync(join(tmpdir(), "provider-balance-"));
 	const previous = process.env.PI_CODING_AGENT_DIR;
 	process.env.PI_CODING_AGENT_DIR = dir;
 	t.after(() => {
@@ -30,14 +30,27 @@ async function setup(t: TestContext) {
 	const { default: extension } = await import(`./index.ts?${encodeURIComponent(dir)}`) as typeof import("./index.ts");
 	const handlers = new Map<string, (event: object, ctx: ExtensionContext) => void>();
 	extension({ on: (name: string, handler: (event: object, ctx: ExtensionContext) => void) => handlers.set(name, handler) } as unknown as ExtensionAPI);
-	const requests: { signal: AbortSignal; reply: (remaining: number) => void; reading: Promise<void> }[] = [];
+	interface TestRequest {
+		url: URL;
+		headers: Record<string, string>;
+		signal: AbortSignal;
+		reply: (remaining: number) => void;
+		reading: Promise<void>;
+	}
+	const requests: TestRequest[] = [];
 	const arrivals = new EventEmitter();
 	const calls = { fetch: 0, providerAuth: 0 };
-	t.mock.method(globalThis, "fetch", (_url: URL, init: RequestInit) => {
+	t.mock.method(globalThis, "fetch", (url: URL, init: RequestInit) => {
 		calls.fetch += 1;
 		const body = deferred<{ remaining: number }>();
 		const reading = deferred<void>();
-		requests.push({ signal: init.signal!, reply: remaining => body.resolve({ remaining }), reading: reading.promise });
+		requests.push({
+			url,
+			headers: (init.headers ?? {}) as Record<string, string>,
+			signal: init.signal!,
+			reply: remaining => body.resolve({ remaining }),
+			reading: reading.promise,
+		});
 		arrivals.emit("request");
 		return Promise.resolve({ ok: true, json: () => { reading.resolve(); return body.promise; } } as Response);
 	});
@@ -56,6 +69,7 @@ async function setup(t: TestContext) {
 		session() {
 			const manager = {};
 			const status: (string | undefined)[] = [];
+			const statusKeys: string[] = [];
 			let model = { provider: "relay", id: "first" };
 			let stale = false;
 			let staleReads = 0;
@@ -66,7 +80,13 @@ async function setup(t: TestContext) {
 				}
 				return value;
 			};
-			const ui = { theme: { fg: (_color: string, text: string) => text }, setStatus: (_key: string, text?: string) => status.push(text) };
+			const ui = {
+				theme: { fg: (_color: string, text: string) => text },
+				setStatus: (key: string, text?: string) => {
+					statusKeys.push(key);
+					status.push(text);
+				},
+			};
 			const modelRegistry = {
 				async getProviderAuth(provider: string) {
 					calls.providerAuth += 1;
@@ -85,7 +105,7 @@ async function setup(t: TestContext) {
 			};
 			t.after(shutdown);
 			return {
-				status, emit, shutdown, get staleReads() { return staleReads; },
+				status, statusKeys, emit, shutdown, get staleReads() { return staleReads; },
 				select(id: string, provider = "relay") {
 					const previousModel = model;
 					model = { provider, id };
@@ -96,7 +116,20 @@ async function setup(t: TestContext) {
 	};
 }
 
-test("a late relay result cannot overwrite the new model's balance on the same provider", async t => {
+test("probes {baseUrl}/usage with resolved auth and publishes under provider-balance", async t => {
+	const { session, nextRequest } = await setup(t);
+	const { status, statusKeys, emit } = session();
+	emit("session_start");
+	const request = await nextRequest();
+	assert.equal(request.url.href, "https://relay.example/v1/usage");
+	assert.equal(request.headers.Authorization, "Bearer test-key");
+	request.reply(12.5);
+	await setImmediate();
+	assert.deepEqual(status, ["$12.50"]);
+	assert.deepEqual(statusKeys, ["provider-balance"]);
+});
+
+test("a late provider result cannot overwrite the new model's balance on the same provider", async t => {
 	const { session, nextRequest } = await setup(t);
 	const { status, emit, select } = session();
 	emit("session_start");
@@ -140,7 +173,7 @@ test("a !command apiKey in models.json is never executed or probed", async t => 
 	assert.equal(calls.providerAuth, 0);
 });
 
-test("a queued timer and a pending response never read the retired relay context", async t => {
+test("a queued timer and a pending response never read the retired provider context", async t => {
 	const { session, nextRequest, ticks } = await setup(t);
 	const old = session();
 	old.emit("session_start");

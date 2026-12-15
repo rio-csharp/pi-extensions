@@ -11,7 +11,7 @@ Standalone extensions for the [pi coding agent](https://github.com/earendil-work
 - [kimi-usage](extensions/kimi-usage/) — built-in Kimi usage percentages as a status
 - [mcp-sanitize](extensions/mcp-sanitize/) — strips hostile characters from built-in MCP tool results
 - [opendesign-usage](extensions/opendesign-usage/) — OpenDesign (AMR) 5h/7d allowance windows as a status
-- [relay-balance](extensions/relay-balance/) — active custom provider's balance (from `models.json`) as a status
+- [provider-balance](extensions/provider-balance/) — active custom provider's balance (from `models.json`) as a status
 - [subagent](extensions/subagent/) — background pi subprocesses with supervision
 - [tps-stats](extensions/tps-stats/) — session average output speed and time-to-first-token as a status
 - [web](extensions/web/) — configurable web_search / web_fetch tools

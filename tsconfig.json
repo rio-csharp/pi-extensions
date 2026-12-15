@@ -17,7 +17,7 @@
     "extensions/imagegen/**/*.ts",
     "extensions/keep-model-on-new/**/*.ts",
     "extensions/kimi-usage/**/*.ts",
-    "extensions/relay-balance/**/*.ts",
+    "extensions/provider-balance/**/*.ts",
     "extensions/subagent/**/*.ts",
     "extensions/tps-stats/**/*.ts",
     "extensions/web/**/*.ts"
