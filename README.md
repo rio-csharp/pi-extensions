@@ -14,6 +14,7 @@ Standalone extensions for the [pi coding agent](https://github.com/earendil-work
 - [provider-balance](extensions/provider-balance/) — active custom provider's balance (from `models.json`) as a status
 - [subagent](extensions/subagent/) — background pi subprocesses with supervision
 - [tps-stats](extensions/tps-stats/) — recent average output speed, time-to-first-token, and cache hit rate as a status
+- [web-fetch](extensions/web-fetch/) — DeepSeek-powered web_fetch tool with cached Markdown content
 - [web-search](extensions/web-search/) — DeepSeek-powered web_search tool for navigation results
 
 Example configs live in [config-examples](config-examples/).

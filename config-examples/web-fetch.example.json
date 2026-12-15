@@ -1,0 +1,4 @@
+{
+  "endpoint": "https://api.deepseek.com/v1/tools/fetch",
+  "apiKey": "$DEEPSEEK_API_KEY"
+}

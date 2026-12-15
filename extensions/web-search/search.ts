@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { MAX_LIMIT, type WebSearchConfig, parseEndpoint } from "./config.ts";
@@ -92,11 +92,11 @@ export class SearchCache {
 				.map(async (entry) => {
 					const file = join(this.cacheDir, entry.name);
 					try {
-						const raw = await readFile(file, "utf8");
-						const parsed = JSON.parse(raw) as { expiresAt?: unknown };
-						if (typeof parsed.expiresAt !== "number" || parsed.expiresAt <= now) await unlink(file);
+						// Cache files are rewritten on creation, so mtime is enough to expire them without parsing huge bodies.
+						const info = await stat(file);
+						if (now - info.mtimeMs > this.ttlMs) await unlink(file).catch(() => {});
 					} catch {
-						await unlink(file).catch(() => {});
+						// Concurrent removal or unreadable entries are harmless.
 					}
 				}));
 		} catch {
@@ -180,13 +180,7 @@ async function readBodyText(response: Response, maxBytes: number): Promise<strin
 	} finally {
 		reader.releaseLock();
 	}
-	const merged = new Uint8Array(total);
-	let offset = 0;
-	for (const chunk of chunks) {
-		merged.set(chunk, offset);
-		offset += chunk.byteLength;
-	}
-	return new TextDecoder().decode(merged);
+	return Buffer.concat(chunks).toString("utf8");
 }
 
 export async function searchWeb(
