@@ -90,10 +90,6 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	pi.on("session_start", () => {
-		void cache.prune();
-	});
-
 	pi.on("session_shutdown", () => {
 		renderer.dispose();
 	});

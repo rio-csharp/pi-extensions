@@ -35,7 +35,11 @@ function expandEnvRef(value: string): string | undefined {
 }
 
 function defaultApiKey(): string | undefined {
-	return expandEnvRef(process.env.DEEPSEEK_API_KEY ?? process.env.DeepSeek_API_Key ?? "");
+	for (const name of ["DEEPSEEK_API_KEY", "DeepSeek_API_Key"]) {
+		const key = expandEnvRef(process.env[name] ?? "");
+		if (key) return key;
+	}
+	return undefined;
 }
 
 export function loadWebSearchConfig(agentDir = getAgentDir()): WebSearchConfig {

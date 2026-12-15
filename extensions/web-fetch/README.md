@@ -29,17 +29,17 @@ Create `~/.pi/agent/web-fetch.json`:
 - Calls `POST {endpoint}` with `{"url": "..."}` and `Authorization: Bearer <apiKey>`.
 - Returns a title header, normalized URL, and Markdown content.
 - Responses default to the first 10,000 characters. When truncated, the result includes the next `offset` value and says the cache can be reused.
-- The complete response is cached on disk under `~/.pi/agent/tmp/web-fetch/` for 30 minutes, keyed by `endpoint + url`.
+- The complete response is cached on disk under `~/.pi/agent/cache/web-fetch/`, keyed by `endpoint + url`.
 - Each cache file stores the complete request metadata and raw response (`title` + full `content`), never the API key. Reading more with `offset`/`maxChars` hits the cache without re-fetching or paying again.
-- Cached responses are labeled with `[Cached at <ISO timestamp>]` so the model knows how old the data is. Set `refresh: true` to bypass the cache and force a fresh API fetch.
-- Expired files are pruned on session start or when read.
+- Cache entries are retained indefinitely by default and are never automatically deleted; remove the cache directory to clear them.
+- Cached responses are labeled with `[Cached at <ISO timestamp>]` so the model knows how old the data is. Set `refresh: true` to bypass the cache and force a fresh API fetch; the fresh response replaces the entry.
 - URLs longer than 8192 characters or containing credentials/control characters are rejected.
 - HTTP errors, redirects, oversized responses, invalid JSON, and timeouts fail with sanitized messages; API keys are redacted from error text.
 - Redirects are not followed to avoid leaking the bearer token; the endpoint must be HTTPS.
 
 ## Cost
 
-DeepSeek Fetch API is billed per successful request that returns usable content (see DeepSeek API docs for current pricing; failed or empty fetches are not billed). Repeated reads of the same URL within the cache TTL do not call the API again.
+DeepSeek Fetch API is billed per successful request that returns usable content (see DeepSeek API docs for current pricing; failed or empty fetches are not billed). Repeated reads of the same URL hit the persistent cache and do not call the API again unless refreshed.
 
 ## Notes
 

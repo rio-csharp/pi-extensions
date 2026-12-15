@@ -40,6 +40,18 @@ test("missing file uses the default endpoint and API key env", () => {
 	});
 });
 
+test("falls back to DeepSeek_API_Key when DEEPSEEK_API_KEY is unset", () => {
+	withEnv("DEEPSEEK_API_KEY", undefined, () => {
+		withEnv("DeepSeek_API_Key", "mixed-case-key", () => {
+			withConfig(undefined, (dir) => {
+				const config = loadWebSearchConfig(dir);
+				assert.equal(config.apiKey, "mixed-case-key");
+				assert.deepEqual(config.warnings, []);
+			});
+		});
+	});
+});
+
 test("expands environment references in apiKey", () => {
 	withEnv("WEB_SEARCH_TEST_KEY", "env-key", () => {
 		withConfig({ apiKey: "$WEB_SEARCH_TEST_KEY" }, (dir) => {

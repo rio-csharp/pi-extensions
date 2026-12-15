@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -151,6 +151,33 @@ test("caches the complete request and response on disk for identical queries", a
 		});
 		assert.equal(saved.response.results[0]?.title, "Cached");
 		assert.equal(raw.includes("test-secret"), false);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("keeps cached searches indefinitely", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "web-search-retain-"));
+	try {
+		const cache = new SearchCache(dir);
+		let calls = 0;
+		const fetchImpl: typeof fetch = async () => {
+			calls += 1;
+			return jsonResponse({
+				results: [{ title: "Kept", url: "https://example.com/kept", snippet: "kept snippet" }],
+			});
+		};
+
+		const first = await searchWeb(config, "kept query", 3, { cache, fetchImpl });
+		const file = join(dir, readdirSync(dir)[0]!);
+		const saved = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+		saved.createdAt = 0;
+		writeFileSync(file, JSON.stringify(saved));
+
+		const second = await searchWeb(config, "kept query", 3, { cache, fetchImpl });
+		assert.equal(calls, 1);
+		assert.deepEqual(second, first);
+		assert.equal(JSON.parse(readFileSync(file, "utf8")).expiresAt, undefined);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

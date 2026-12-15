@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { MAX_LIMIT, type WebSearchConfig, parseEndpoint } from "./config.ts";
@@ -38,19 +38,16 @@ export interface SearchOptions {
 interface CacheFile {
 	version: 1;
 	createdAt: number;
-	expiresAt: number;
 	request: { endpoint: string; query: string; count: number; need_content: false };
 	response: unknown;
 }
 
-/** Disk cache of complete requests/responses under ~/.pi/agent/tmp/web-search. */
+/** Persistent disk cache of complete requests/responses under ~/.pi/agent/cache/web-search. */
 export class SearchCache {
 	private readonly cacheDir: string;
-	private readonly ttlMs: number;
 
-	constructor(cacheDir = join(getAgentDir(), "tmp", "web-search"), ttlMs = 30 * 60_000) {
+	constructor(cacheDir = join(getAgentDir(), "cache", "web-search")) {
 		this.cacheDir = cacheDir;
-		this.ttlMs = ttlMs;
 	}
 
 	private filePath(key: string): string {
@@ -58,15 +55,10 @@ export class SearchCache {
 	}
 
 	async get(key: string): Promise<unknown | undefined> {
-		const file = this.filePath(key);
 		try {
-			const raw = await readFile(file, "utf8");
-			const entry = JSON.parse(raw) as { expiresAt?: unknown; response?: unknown };
-			if (typeof entry.expiresAt !== "number" || entry.expiresAt <= Date.now()) {
-				await unlink(file).catch(() => {});
-				return undefined;
-			}
-			return entry.response;
+			const raw = await readFile(this.filePath(key), "utf8");
+			const entry = JSON.parse(raw) as { createdAt?: unknown; response?: unknown };
+			return typeof entry.createdAt === "number" ? entry.response : undefined;
 		} catch {
 			return undefined;
 		}
@@ -75,32 +67,10 @@ export class SearchCache {
 	async set(key: string, request: CacheFile["request"], response: unknown): Promise<void> {
 		try {
 			await mkdir(this.cacheDir, { recursive: true });
-			const now = Date.now();
-			const entry: CacheFile = { version: 1, createdAt: now, expiresAt: now + this.ttlMs, request, response };
+			const entry: CacheFile = { version: 1, createdAt: Date.now(), request, response };
 			await writeFile(this.filePath(key), JSON.stringify(entry), { encoding: "utf8", mode: 0o600 });
 		} catch {
 			// The cache is best-effort; a write failure must not break search.
-		}
-	}
-
-	async prune(): Promise<void> {
-		try {
-			const files = await readdir(this.cacheDir, { withFileTypes: true });
-			const now = Date.now();
-			await Promise.all(files
-				.filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
-				.map(async (entry) => {
-					const file = join(this.cacheDir, entry.name);
-					try {
-						// Cache files are rewritten on creation, so mtime is enough to expire them without parsing huge bodies.
-						const info = await stat(file);
-						if (now - info.mtimeMs > this.ttlMs) await unlink(file).catch(() => {});
-					} catch {
-						// Concurrent removal or unreadable entries are harmless.
-					}
-				}));
-		} catch {
-			// Missing or unreadable cache directory is not an error.
 		}
 	}
 }
@@ -192,7 +162,7 @@ export async function searchWeb(
 	const endpoint = parseEndpoint(config.endpoint);
 	if (!endpoint) throw new Error("Search endpoint must be an HTTPS URL without credentials or a fragment");
 	if (!config.apiKey) {
-		throw new Error("DeepSeek API key is not configured. Set web-search.json apiKey or DEEPSEEK_API_KEY.");
+		throw new Error("DeepSeek API key is not configured. Set DEEPSEEK_API_KEY / DeepSeek_API_Key or web-search.json apiKey.");
 	}
 	if (!Number.isInteger(count) || count < 1 || count > MAX_LIMIT) {
 		throw new Error(`count must be between 1 and ${MAX_LIMIT}`);

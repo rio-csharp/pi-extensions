@@ -36,7 +36,7 @@ Create `~/.pi/agent/web-search.json`:
 - Search query: 1–128 characters; DeepSeek operators such as `site:`, `lang:`, `after:`, and `before:` are passed through.
 - `limit` maps to DeepSeek `count` (1–50, default 8).
 - `need_content` is always `false`; search results deliberately omit full page content.
-- Identical searches (`endpoint + query + limit`) are cached on disk under `~/.pi/agent/tmp/web-search/` for 30 minutes. Each file stores the complete request metadata and raw response (never the API key), and expired files are pruned on session start or when read.
+- Identical searches (`endpoint + query + limit`) are cached on disk under `~/.pi/agent/cache/web-search/`. Each file stores the complete request metadata and raw response (never the API key) and is retained indefinitely by default; remove the cache directory to clear it.
 - Results are deduplicated by normalized URL after removing fragments and common tracking parameters.
 - Titles and snippets are whitespace-normalized and stripped of control characters, without artificial length caps; the long `summary` field is only used when `snippet` is empty.
 - HTTP errors, redirects, oversized responses, timeouts, and invalid JSON fail with sanitized messages; API keys are redacted from error text.
