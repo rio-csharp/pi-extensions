@@ -33,8 +33,14 @@ function setup(t: TestContext) {
 			clock.mock.mockImplementation(() => timestamp + elapsed);
 			emit("message_update", { message: { role: "assistant", timestamp }, assistantMessageEvent });
 		},
-		end(timestamp: number, durationMs: number | undefined, output: number, stopReason = "stop") {
-			emit("message_end", { message: { role: "assistant", timestamp, durationMs, usage: { output }, stopReason } });
+		end(
+			timestamp: number,
+			durationMs: number | undefined,
+			output: number,
+			stopReason = "stop",
+			usage: { input?: number; cacheRead?: number; cacheWrite?: number } = {},
+		) {
+			emit("message_end", { message: { role: "assistant", timestamp, durationMs, usage: { ...usage, output }, stopReason } });
 		},
 	};
 }
@@ -100,5 +106,80 @@ test("averages only responses with usable decode windows", (t) => {
 	stream.end(7000, 4000, 90);
 	assert.deepEqual(stream.statuses, [undefined, "10t/s 0.2s", "25t/s 0.6s"]);
 	stream.emit("session_shutdown");
+	assert.equal(stream.statuses.at(-1), undefined);
+});
+
+test("uses only the most recent 20 valid responses", (t) => {
+	const stream = setup(t);
+	stream.start(1000);
+	stream.update(1000, 2100, { type: "text_delta", delta: "answer" });
+	stream.end(1000, 5000, 290);
+
+	for (let index = 0; index < 20; index++) {
+		const timestamp = 10_000 + index * 10_000;
+		stream.start(timestamp);
+		stream.update(timestamp, 100, { type: "text_delta", delta: "answer" });
+		stream.end(timestamp, 1100, 10);
+	}
+
+	assert.equal(stream.statuses.at(-1), "10t/s 0.1s");
+});
+
+test("shows token-weighted cache hit rate over the recent window", (t) => {
+	const stream = setup(t);
+	stream.start(1000);
+	stream.update(1000, 100, { type: "text_delta", delta: "answer" });
+	stream.end(1000, 1100, 10, "stop", { input: 1000, cacheRead: 0, cacheWrite: 0 });
+	assert.equal(stream.statuses.at(-1), "10t/s 0.1s 0%");
+
+	stream.start(10_000);
+	stream.update(10_000, 100, { type: "text_delta", delta: "answer" });
+	stream.end(10_000, 1100, 10, "stop", { input: 100, cacheRead: 800, cacheWrite: 100 });
+	assert.equal(stream.statuses.at(-1), "10t/s 0.1s 40%");
+
+	for (let index = 0; index < 20; index++) {
+		const timestamp = 20_000 + index * 10_000;
+		stream.start(timestamp);
+		stream.update(timestamp, 100, { type: "text_delta", delta: "answer" });
+		stream.end(timestamp, 1100, 10, "stop", { input: 0, cacheRead: 1000, cacheWrite: 0 });
+	}
+	assert.equal(stream.statuses.at(-1), "10t/s 0.1s 100%");
+});
+
+test("resets the window when the model changes", (t) => {
+	const stream = setup(t);
+	stream.start(1000);
+	stream.update(1000, 100, { type: "text_delta", delta: "answer" });
+	stream.end(1000, 1100, 10, "stop", { input: 50, cacheRead: 50, cacheWrite: 0 });
+	assert.equal(stream.statuses.at(-1), "10t/s 0.1s 50%");
+
+	stream.emit("model_select", {
+		model: { provider: "provider-a", id: "model-a" },
+		previousModel: { provider: "provider-a", id: "model-a" },
+	});
+	assert.equal(stream.statuses.at(-1), "10t/s 0.1s 50%");
+
+	stream.emit("model_select", {
+		model: { provider: "provider-b", id: "model-b" },
+		previousModel: { provider: "provider-a", id: "model-a" },
+	});
+	assert.equal(stream.statuses.at(-1), undefined);
+});
+
+test("resets the window when the context changes", (t) => {
+	const stream = setup(t);
+	const addSample = (timestamp: number) => {
+		stream.start(timestamp);
+		stream.update(timestamp, 100, { type: "text_delta", delta: "answer" });
+		stream.end(timestamp, 1100, 10);
+	};
+
+	addSample(1000);
+	assert.equal(stream.statuses.at(-1), "10t/s 0.1s");
+	stream.emit("session_compact");
+	assert.equal(stream.statuses.at(-1), undefined);
+
+	addSample(10_000);
+	stream.emit("session_tree");
 	assert.equal(stream.statuses.at(-1), undefined);
 });
