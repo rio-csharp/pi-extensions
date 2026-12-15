@@ -58,14 +58,14 @@ test("providers hold baseUrl and apiKey, and models name one", () => {
 					nova: { id: "sensenova-u1.6-lite", provider: "sensenova" },
 				},
 			},
-			"relay-providers.json": {
-				providers: [{ id: "ai-pixel", baseUrl: "https://relay.example/v1", apiKey: "sk-relay" }],
+			"models.json": {
+				providers: { "ai-pixel": { baseUrl: "https://relay.example/v1", apiKey: "sk-relay" } },
 			},
 		},
 		(dir) => {
 			const config = loadImageGenConfig(dir);
 			assert.deepEqual(config.warnings, []);
-			// The trailing slash is normalized away; relay-providers.json is never read.
+			// The trailing slash is normalized away; models.json is never read.
 			assert.deepEqual(modelEndpoint(config, "flare"), {
 				provider: "ai-pixel",
 				baseUrl: "https://direct.example/v1",
@@ -180,8 +180,8 @@ test("two providers let one config mix OpenAI and SenseNova models", () => {
 					nova: { id: "sensenova-u1.6-lite", provider: "sensenova", description: "2K/4K" },
 				},
 			},
-			"relay-providers.json": {
-				providers: [{ id: "ai-pixel", baseUrl: "https://relay.example/v1", apiKey: "sk-relay" }],
+			"models.json": {
+				providers: { "ai-pixel": { baseUrl: "https://relay.example/v1", apiKey: "sk-relay" } },
 			},
 		},
 		(dir) => {

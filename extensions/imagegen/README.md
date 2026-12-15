@@ -38,7 +38,7 @@ D:\project\generated\20261118-142033-flare-9f3ac1.png · 1254x1254 · 1812KB
 }
 ```
 
-`providers` is the whole credential story: one entry per vendor, each with its own `api`, `baseUrl` and `apiKey`. Nothing is inherited between entries and no other file is read — `relay-providers.json` is not consulted at all. `apiKey` accepts a `$ENV_VAR` reference, so no secret has to be stored here; an unset reference counts as missing rather than being used literally.
+`providers` is the whole credential story: one entry per vendor, each with its own `api`, `baseUrl` and `apiKey`. Nothing is inherited between entries and no other file is read — pi's `models.json` is not consulted at all. `apiKey` accepts a `$ENV_VAR` reference, so no secret has to be stored here; an unset reference counts as missing rather than being used literally.
 
 `baseUrl` must include the API version segment, for example `https://api.ai-pixel.online/v1`. The extension appends the image route to the URL path, preserves query parameters, and discards the fragment.
 
@@ -86,7 +86,7 @@ Each `api` value lives in its own file, and everything that API decides on its o
 
 They implement the contract in `dialects/types.ts`, and `client.ts` holds only transport, retries and response parsing.
 
-Keeping vendors apart is just two provider entries. This is the shape that runs SenseNova beside an OpenAI relay:
+Keeping vendors apart is just two provider entries. This is the shape that runs SenseNova beside an OpenAI-compatible gateway:
 
 ```json
 {

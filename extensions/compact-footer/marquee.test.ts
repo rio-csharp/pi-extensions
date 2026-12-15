@@ -9,7 +9,7 @@ test("keeps a line that fits untouched", () => {
 });
 
 test("slides an overlong line through the window without exceeding the width", () => {
-	const line = "1: 完善守恒经济与竞争策略 · amr-link/deepseek-v4.1-flash:medium · 15:46:41";
+	const line = "1: Review compact footer layout and performance · amr-link/deepseek-v4.1-flash:medium · 15:46:41";
 	const width = 24;
 	const frames: string[] = [];
 	for (let offset = 0; offset < 40; offset += 3) {
@@ -91,7 +91,7 @@ test("falls back to a hard cut when the fixed parts alone do not fit", () => {
 });
 
 test("pads a window that ends inside a wide grapheme so the pinned tail never shifts", () => {
-	const title = "审查每一个子代理扩展模块并核对公开 API 表面与漂移风险";
+	const title = "😀".repeat(24);
 	const width = 120;
 	for (const offset of [0, 3, 7, 11, 23]) {
 		const rendered = renderDedicatedRow(row("1: ", title, TAIL), width, offset);

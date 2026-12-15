@@ -18,7 +18,6 @@
     "extensions/keep-model-on-new/**/*.ts",
     "extensions/kimi-usage/**/*.ts",
     "extensions/relay-balance/**/*.ts",
-    "extensions/relay-providers/**/*.ts",
     "extensions/subagent/**/*.ts",
     "extensions/tps-stats/**/*.ts",
     "extensions/web/**/*.ts"

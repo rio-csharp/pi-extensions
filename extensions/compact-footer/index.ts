@@ -2,261 +2,221 @@ import { type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-cod
 import { sliceByColumn, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 
-const INLINE_STATUS_KEYS = new Set(["relay-balance", "kimi-usage", "opendesign-usage", "tps"]);
-const DEDICATED_ROW_PREFIX = "footer-row-";
-const MAX_LABEL_LENGTH = 48;
-const MARQUEE_TICK_MS = 500;
-const MARQUEE_STEP = 3;
+const INLINE_KEYS = ["relay-balance", "kimi-usage", "opendesign-usage", "tps"];
+const ROW_PREFIX = "footer-row-";
+const ROW_MARKER = "\u200B";
 const MARQUEE_GAP = "   ";
+const MARQUEE_STEP = 3;
+const MARQUEE_INTERVAL_MS = 500;
 
-/** Slide an overlong line through a fixed window so the whole title stays readable. */
-export function marqueeWindow(line: string, width: number, offset: number): string {
+// Matches escape/control/bidi sequences. The capturing group keeps SGR color codes when requested.
+const ESCAPE = /(?:\x1B\]|\x9D)[\s\S]*?(?:\x07|\x1B\\|\x9C|$)|(?:\x1B[P_X^]|[\x90\x98\x9E\x9F])[\s\S]*?(?:\x1B\\|\x9C|$)|(\x1B\[[0-9;]*m)|(?:\x1B\[|\x9B)[0-?]*[ -/]*[@-~]|(?:\x1B\[|\x9B)[0-?]*[ -/]*$|\x1B[ -/]*[@-~]|[\x00-\x1F\x7F-\x9F]|[\u061C\u200E\u200F\u202A-\u202E\u2066-\u206F]/g;
+const CONTROL_CHARACTER = /[\x00-\x1F\x7F-\x9F]/;
+
+type StatusEntry = [key: string, text: string];
+const compareStatusKey = (a: StatusEntry, b: StatusEntry) => a[0].localeCompare(b[0]);
+
+/** `lineWidth` lets callers that already measured the line avoid rescanning ANSI. */
+export function marqueeWindow(line: string, width: number, offset: number, lineWidth = visibleWidth(line)): string {
 	if (width <= 0) return "";
-	if (visibleWidth(line) <= width) return line;
-	const period = visibleWidth(`${line}${MARQUEE_GAP}`);
-	if (period <= width) return line;
-	const doubled = `${line}${MARQUEE_GAP}${line}${MARQUEE_GAP}`;
+	if (lineWidth <= width) return line;
+
+	const period = lineWidth + MARQUEE_GAP.length;
 	const start = ((offset % period) + period) % period;
-	return sliceByColumn(doubled, start, width, true);
+	return sliceByColumn(line + MARQUEE_GAP + line + MARQUEE_GAP, start, width, true);
 }
 
-// Zero width and not stripped by the sanitizers, so the producer marks where scrolling must stop.
-const SCROLL_MARKER = "\u200B";
+export function renderDedicatedRow(line: string, width: number, offset: number): { text: string; scrolling: boolean } {
+	const parts = line.split(ROW_MARKER);
+	if (parts.length === 1) {
+		const lineWidth = visibleWidth(line);
+		return lineWidth <= width
+			? { text: line, scrolling: false }
+			: { text: marqueeWindow(line, width, offset, lineWidth), scrolling: true };
+	}
 
-function renderScrollable(fixedHead: string, scrollable: string, fixedTail: string, width: number, offset: number, line: string) {
-	const window = width - visibleWidth(fixedHead) - visibleWidth(fixedTail);
-	if (window <= 0) {
-		return { text: truncateToWidth(line.split(SCROLL_MARKER).join(""), width, ""), scrolling: false };
+	// One marker: fixed tail only. Two or more markers: fixed head, scrolling body, fixed tail.
+	const fixedHead = parts.length > 2 ? parts[0]! : "";
+	const scrollBody = parts.length > 2 ? parts[1]! : parts[0]!;
+	const fixedTail = parts.length > 2 ? parts.slice(2).join(ROW_MARKER) : parts[1]!;
+
+	const availableWidth = width - visibleWidth(fixedHead) - visibleWidth(fixedTail);
+	if (availableWidth <= 0) {
+		return { text: truncateToWidth(parts.join(""), width, ""), scrolling: false };
 	}
-	if (visibleWidth(scrollable) <= window) {
-		return { text: `${fixedHead}${scrollable}${fixedTail}`, scrolling: false };
+
+	const bodyWidth = visibleWidth(scrollBody);
+	if (bodyWidth <= availableWidth) {
+		return { text: fixedHead + scrollBody + fixedTail, scrolling: false };
 	}
-	// A window boundary that falls inside a wide grapheme drops it, so pad back to the exact width;
-	// otherwise the pinned tail would jitter one column left on those frames.
-	const slice = marqueeWindow(scrollable, window, offset);
-	const padding = " ".repeat(Math.max(0, window - visibleWidth(slice)));
-	return { text: `${fixedHead}${slice}${padding}${fixedTail}`, scrolling: true };
+
+	const slice = marqueeWindow(scrollBody, availableWidth, offset, bodyWidth);
+	const padding = " ".repeat(Math.max(0, availableWidth - visibleWidth(slice)));
+	return { text: fixedHead + slice + padding + fixedTail, scrolling: true };
 }
 
-/**
- * A single marker keeps the original convention (`scrolling head` + `fixed tail`). A pair marks
- * `fixed head` + `scrolling middle` + `fixed tail`, which also pins row numbers.
- */
-export function renderDedicatedRow(
-	line: string,
-	width: number,
-	offset: number,
-): { text: string; scrolling: boolean } {
-	const firstMarker = line.indexOf(SCROLL_MARKER);
-	if (firstMarker === -1) {
-		const scrolling = visibleWidth(line) > width;
-		return { text: scrolling ? marqueeWindow(line, width, offset) : line, scrolling };
-	}
-
-	const afterFirst = line.slice(firstMarker + SCROLL_MARKER.length);
-	const secondMarker = afterFirst.indexOf(SCROLL_MARKER);
-	if (secondMarker === -1) {
-		return renderScrollable("", line.slice(0, firstMarker), afterFirst, width, offset, line);
-	}
-
-	return renderScrollable(
-		line.slice(0, firstMarker),
-		afterFirst.slice(0, secondMarker),
-		afterFirst.slice(secondMarker + SCROLL_MARKER.length),
-		width,
-		offset,
-		line,
-	);
-}
-
-function stripTerminalStrings(value: string): string {
-	return value
-		.replace(/(?:\x1B\]|\x9D)[\s\S]*?(?:\x07|\x1B\\|\x9C|$)/g, "")
-		.replace(/(?:\x1B[P_X^]|[\x90\x98\x9E\x9F])[\s\S]*?(?:\x1B\\|\x9C|$)/g, "");
-}
-
-function sanitizeExternalText(value: string, maxLength: number): string {
-	const withoutSequences = stripTerminalStrings(value)
-		.replace(/(?:\x1B\[|\x9B)[0-?]*[ -/]*[@-~]/g, "")
-		.replace(/(?:\x1B\[|\x9B)[0-?]*[ -/]*$/g, "")
-		.replace(/\x1B[ -/]*[@-~]/g, "")
-		.replace(/[\x00-\x1F\x7F-\x9F]/g, " ")
-		.replace(/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u206F]/g, "")
+/** Sanitizes untrusted text; preserves SGR colors only when `keepSgr` is true. */
+function sanitize(text: string, maxLength = 48, keepSgr = false): string {
+	const clean = text
+		.replace(ESCAPE, (match, sgr?: string) => {
+			if (keepSgr && sgr) return sgr;
+			return match.length === 1 && CONTROL_CHARACTER.test(match) ? " " : "";
+		})
 		.replace(/\s+/g, " ")
 		.trim();
-	return Array.from(withoutSequences).slice(0, maxLength).join("");
+	return clean.length <= maxLength ? clean : Array.from(clean).slice(0, maxLength).join("");
 }
+
+const sanitizeStatus = (text: string) => sanitize(text, Infinity, true);
 
 function formatTokens(count: number): string {
-	if (count < 1000) return count.toString();
-	if (count < 10000) return `${(count / 1000).toFixed(1)}k`;
-	if (count < 1000000) return `${Math.round(count / 1000)}k`;
-	if (count < 10000000) return `${(count / 1000000).toFixed(1)}M`;
-	return `${Math.round(count / 1000000)}M`;
+	if (count < 1000) return `${count}`;
+	if (count < 10_000) return `${(count / 1000).toFixed(1)}k`;
+	if (count < 995_000) return `${Math.round(count / 1000)}k`;
+	return count < 9_950_000 ? `${(count / 1_000_000).toFixed(1)}M` : `${Math.round(count / 1_000_000)}M`;
 }
 
-function formatCwdForFooter(cwd: string, home: string | undefined): string {
+function formatCwd(cwd: string): string {
+	const home = process.env.HOME || process.env.USERPROFILE;
 	if (!home) return cwd;
-	const resolvedCwd = resolve(cwd);
-	const resolvedHome = resolve(home);
-	const relativeToHome = relative(resolvedHome, resolvedCwd);
-	const isInsideHome =
-		relativeToHome === "" ||
-		(relativeToHome !== ".." && !relativeToHome.startsWith(`..${sep}`) && !isAbsolute(relativeToHome));
-	if (!isInsideHome) return cwd;
-	return relativeToHome === "" ? "~" : `~${sep}${relativeToHome}`;
+
+	const rel = relative(resolve(home), resolve(cwd));
+	const inside = rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+	return inside ? (rel === "" ? "~" : `~${sep}${rel}`) : cwd;
 }
 
-// Statuses can contain network/extension text: keep only pi theme SGR codes, sanitize every plain segment.
-function sanitizeStatusText(text: string): string {
-	const sgr = /\x1B\[[0-9;]*m/g;
-	let result = "";
-	let offset = 0;
-	for (const match of text.matchAll(sgr)) {
-		result += sanitizeExternalText(text.slice(offset, match.index), Number.MAX_SAFE_INTEGER);
-		result += match[0];
-		offset = (match.index ?? 0) + match[0].length;
-	}
-	result += sanitizeExternalText(text.slice(offset), Number.MAX_SAFE_INTEGER);
-	return result.trim();
+function align(left: string, right: string, width: number, leftWidth: number, rightWidth: number): string {
+	const padding = width - leftWidth - rightWidth;
+	if (padding >= 2) return left + " ".repeat(padding) + right;
+
+	const availableForRight = width - leftWidth - 2;
+	if (availableForRight <= 0) return left;
+
+	const truncatedRight = truncateToWidth(right, availableForRight, "");
+	const pad = Math.max(0, width - leftWidth - visibleWidth(truncatedRight));
+	return left + " ".repeat(pad) + truncatedRight;
 }
 
-function installBalanceFooter(ctx: ExtensionContext): void {
-	ctx.ui.setFooter((tui, theme, footerData) => {
-		const unsub = footerData.onBranchChange(() => tui.requestRender());
-		let marqueeTimer: ReturnType<typeof setInterval> | undefined;
-		let marqueeOffset = 0;
+function installFooter(ctx: ExtensionContext): void {
+	ctx.ui.setFooter((tui, theme, data) => {
+		const unsubscribe = data.onBranchChange(() => tui.requestRender());
 
-		const startMarquee = () => {
-			if (marqueeTimer) return;
-			marqueeTimer = setInterval(() => {
-				marqueeOffset += MARQUEE_STEP;
-				tui.requestRender();
-			}, MARQUEE_TICK_MS);
-			marqueeTimer.unref?.();
-		};
+		let timer: ReturnType<typeof setInterval> | undefined;
+		let offset = 0;
+		let lastSessionKey = "";
+		let lastModel: ExtensionContext["model"];
+		let contextUsage: ReturnType<ExtensionContext["getContextUsage"]>;
+		let sessionName: string | undefined;
 
 		const stopMarquee = () => {
-			if (!marqueeTimer) return;
-			clearInterval(marqueeTimer);
-			marqueeTimer = undefined;
-			marqueeOffset = 0;
+			if (timer) clearInterval(timer);
+			timer = undefined;
+			offset = 0;
+		};
+
+		const startMarquee = () => {
+			if (timer) return;
+			timer = setInterval(() => {
+				offset += MARQUEE_STEP;
+				tui.requestRender();
+			}, MARQUEE_INTERVAL_MS);
+			timer.unref?.();
 		};
 
 		return {
 			dispose() {
-				unsub();
+				unsubscribe();
 				stopMarquee();
 			},
 			invalidate() {},
 			render(width: number): string[] {
 				const model = ctx.model;
 
-				const contextUsage = ctx.getContextUsage();
+				// getContextUsage() scans the whole session, so cache it until the leaf or model changes.
+				const sessionKey = `${ctx.sessionManager.getSessionId()}\0${ctx.sessionManager.getLeafId()}`;
+				if (sessionKey !== lastSessionKey || model !== lastModel) {
+					lastSessionKey = sessionKey;
+					lastModel = model;
+					contextUsage = ctx.getContextUsage();
+					sessionName = ctx.sessionManager.getSessionName();
+				}
+
+				const percent = contextUsage?.percent;
+				const hasValidPercent =
+					typeof percent === "number" && Number.isFinite(percent) && percent >= 0 && percent <= 100;
 				const contextWindow = contextUsage?.contextWindow ?? model?.contextWindow ?? 0;
-				const reportedContextPercent = contextUsage?.percent;
-				// After compaction the provider can briefly report the pre-compaction prompt; treat impossible values as unknown.
-				const contextPercentIsValid =
-					reportedContextPercent !== null &&
-					reportedContextPercent !== undefined &&
-					Number.isFinite(reportedContextPercent) &&
-					reportedContextPercent >= 0 &&
-					reportedContextPercent <= 100;
-				const contextPercentValue = contextPercentIsValid ? reportedContextPercent : 0;
-				const contextPercent = contextPercentIsValid ? reportedContextPercent.toFixed(1) : "?";
+				const contextText = `${hasValidPercent ? `${percent.toFixed(1)}%` : "?"}/${formatTokens(contextWindow)}`;
+				const contextDisplay =
+					hasValidPercent && percent > 90
+						? theme.fg("error", contextText)
+						: hasValidPercent && percent > 70
+							? theme.fg("warning", contextText)
+							: contextText;
 
-				let pwd = formatCwdForFooter(ctx.sessionManager.getCwd(), process.env.HOME || process.env.USERPROFILE);
-				const branch = footerData.getGitBranch();
-				if (branch) pwd = `${pwd} (${branch})`;
-				const sessionName = ctx.sessionManager.getSessionName();
-				if (sessionName) pwd = `${pwd} • ${sessionName}`;
+				const branch = data.getGitBranch();
+				const cwd = formatCwd(ctx.sessionManager.getCwd());
+				const location = `${cwd}${branch ? ` (${branch})` : ""}${sessionName ? ` • ${sessionName}` : ""}`;
 
-				const contextPercentDisplay = contextPercent === "?"
-					? `?/${formatTokens(contextWindow)}`
-					: `${contextPercent}%/${formatTokens(contextWindow)}`;
-				let contextPercentStr: string;
-				if (contextPercentValue > 90) contextPercentStr = theme.fg("error", contextPercentDisplay);
-				else if (contextPercentValue > 70) contextPercentStr = theme.fg("warning", contextPercentDisplay);
-				else contextPercentStr = contextPercentDisplay;
-
-				const leftParts = [pwd, contextPercentStr];
-				const extensionStatuses = footerData.getExtensionStatuses();
-				for (const key of INLINE_STATUS_KEYS) {
-					const statusText = extensionStatuses.get(key);
-					if (statusText) leftParts.push(sanitizeStatusText(statusText));
+				const statuses = data.getExtensionStatuses();
+				const leftParts = [location, contextDisplay];
+				for (const key of INLINE_KEYS) {
+					const text = statuses.get(key);
+					if (text) leftParts.push(sanitizeStatus(text));
 				}
 
-				let statsLeft = leftParts.join(" · ");
-				// Prefer the configured display name; the footer's purpose is readability, not the wire model id.
-				const modelLabel = model?.name?.trim() || model?.id || "";
-				const modelName = model ? sanitizeExternalText(modelLabel, 96) || "unnamed-model" : "no-model";
-				let statsLeftWidth = visibleWidth(statsLeft);
-				if (statsLeftWidth > width) {
-					statsLeft = truncateToWidth(statsLeft, width, "...");
-					statsLeftWidth = visibleWidth(statsLeft);
+				let left = leftParts.join(" · ");
+				let leftWidth = visibleWidth(left);
+				if (leftWidth > width) {
+					left = truncateToWidth(left, width, "...");
+					leftWidth = visibleWidth(left);
 				}
 
-				const minPadding = 2;
-				let rightSideWithoutProvider = modelName;
-				if (model?.reasoning) {
-					const thinkingLevel = ctx.thinkingLevel || "off";
-					rightSideWithoutProvider =
-						thinkingLevel === "off" ? `${modelName} • thinking off` : `${modelName} • ${thinkingLevel}`;
-				}
+				const modelLabel = model ? sanitize(model.name?.trim() || model.id, 96) || "unnamed-model" : "no-model";
+				const thinkingLevel = ctx.thinkingLevel || "off";
+				let right = model?.reasoning
+					? `${modelLabel} • ${thinkingLevel === "off" ? "thinking off" : thinkingLevel}`
+					: modelLabel;
+				let rightWidth = visibleWidth(right);
 
-				let rightSide = rightSideWithoutProvider;
-				if (footerData.getAvailableProviderCount() > 1 && model) {
-					// Prefer the provider's display name (e.g. "OpenDesign") over its internal id.
-					const providerDisplayName = ctx.modelRegistry?.getProviderDisplayName(model.provider) || model.provider;
-					const providerName = sanitizeExternalText(providerDisplayName, MAX_LABEL_LENGTH) || "unknown-provider";
-					rightSide = `(${providerName}) ${rightSideWithoutProvider}`;
-					if (statsLeftWidth + minPadding + visibleWidth(rightSide) > width) {
-						rightSide = rightSideWithoutProvider;
+				if (model && data.getAvailableProviderCount() > 1) {
+					const displayName = ctx.modelRegistry?.getProviderDisplayName(model.provider) || model.provider;
+					const provider = sanitize(displayName) || "unknown-provider";
+					const withProvider = `(${provider}) ${right}`;
+					const withProviderWidth = visibleWidth(withProvider);
+					if (leftWidth + 2 + withProviderWidth <= width) {
+						right = withProvider;
+						rightWidth = withProviderWidth;
 					}
 				}
 
-				const rightSideWidth = visibleWidth(rightSide);
-				const totalNeeded = statsLeftWidth + minPadding + rightSideWidth;
-				let statsLine: string;
-				if (totalNeeded <= width) {
-					const padding = " ".repeat(width - statsLeftWidth - rightSideWidth);
-					statsLine = statsLeft + padding + rightSide;
-				} else {
-					const availableForRight = width - statsLeftWidth - minPadding;
-					if (availableForRight > 0) {
-						const truncatedRight = truncateToWidth(rightSide, availableForRight, "");
-						const truncatedRightWidth = visibleWidth(truncatedRight);
-						const padding = " ".repeat(Math.max(0, width - statsLeftWidth - truncatedRightWidth));
-						statsLine = statsLeft + padding + truncatedRight;
-					} else {
-						statsLine = statsLeft;
-					}
+				const line = align(left, right, width, leftWidth, rightWidth);
+				const lines = [theme.fg("dim", left) + theme.fg("dim", line.slice(left.length))];
+
+				const rows: StatusEntry[] = [];
+				const otherStatuses: StatusEntry[] = [];
+				for (const [key, text] of statuses) {
+					if (INLINE_KEYS.includes(key)) continue;
+					const entry: StatusEntry = [key, sanitizeStatus(text)];
+					if (key.startsWith(ROW_PREFIX)) rows.push(entry);
+					else otherStatuses.push(entry);
 				}
+				rows.sort(compareStatusKey);
+				otherStatuses.sort(compareStatusKey);
 
-				// Dim plain segments only, so the context-percentage colors survive.
-				const dimStatsLeft = theme.fg("dim", statsLeft);
-				const remainder = statsLine.slice(statsLeft.length);
-				const dimRemainder = theme.fg("dim", remainder);
-				const lines = [dimStatsLeft + dimRemainder];
-
-				const statusEntries = Array.from(extensionStatuses.entries())
-					.filter(([key]) => !INLINE_STATUS_KEYS.has(key))
-					.sort(([a], [b]) => a.localeCompare(b));
-				const otherStatuses = statusEntries
-					.filter(([key]) => !key.startsWith(DEDICATED_ROW_PREFIX))
-					.map(([, text]) => sanitizeStatusText(text));
 				if (otherStatuses.length > 0) {
-					lines.push(truncateToWidth(otherStatuses.join(" "), width, theme.fg("dim", "...")));
+					const otherLine = otherStatuses.map(([, text]) => text).join(" ");
+					lines.push(truncateToWidth(otherLine, width, theme.fg("dim", "...")));
 				}
+
 				let scrolling = false;
-				for (const [, text] of statusEntries.filter(([key]) => key.startsWith(DEDICATED_ROW_PREFIX))) {
-					const rendered = renderDedicatedRow(sanitizeStatusText(text), width, marqueeOffset);
-					if (rendered.scrolling) scrolling = true;
+				for (const [, text] of rows) {
+					const rendered = renderDedicatedRow(text, width, offset);
+					scrolling ||= rendered.scrolling;
 					lines.push(rendered.text);
 				}
+
 				if (scrolling) startMarquee();
 				else stopMarquee();
-
 				return lines;
 			},
 		};
@@ -264,18 +224,15 @@ function installBalanceFooter(ctx: ExtensionContext): void {
 }
 
 export default function (pi: ExtensionAPI) {
-	let footerInstalled = false;
-
+	let installed = false;
 	pi.on("session_start", (_event, ctx) => {
 		if (ctx.mode !== "tui") return;
-		installBalanceFooter(ctx);
-		footerInstalled = true;
+		installFooter(ctx);
+		installed = true;
 	});
-
 	pi.on("session_shutdown", (_event, ctx) => {
-		if (footerInstalled && ctx.hasUI) {
-			ctx.ui.setFooter(undefined);
-			footerInstalled = false;
-		}
+		if (!installed) return;
+		if (ctx.hasUI) ctx.ui.setFooter(undefined);
+		installed = false;
 	});
 }

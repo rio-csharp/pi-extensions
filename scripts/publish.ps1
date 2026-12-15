@@ -155,6 +155,7 @@ try {
         "auth.json",
         ".credentials.json",
         "models-store.json",
+        "models.json",
         "relay-providers.json",
         "mcp-config.json",
         "settings.json",

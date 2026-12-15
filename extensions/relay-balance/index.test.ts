@@ -22,15 +22,19 @@ async function setup(t: TestContext) {
 		else process.env.PI_CODING_AGENT_DIR = previous;
 		rmSync(dir, { recursive: true, force: true });
 	});
-	writeFileSync(join(dir, "relay-providers.json"), JSON.stringify({
-		providers: [{ id: "relay", baseUrl: "https://relay.example/v1", apiKey: "test-key" }],
+	writeFileSync(join(dir, "models.json"), JSON.stringify({
+		providers: {
+			relay: { baseUrl: "https://relay.example/v1", apiKey: "test-key" },
+		},
 	}));
 	const { default: extension } = await import(`./index.ts?${encodeURIComponent(dir)}`) as typeof import("./index.ts");
 	const handlers = new Map<string, (event: object, ctx: ExtensionContext) => void>();
 	extension({ on: (name: string, handler: (event: object, ctx: ExtensionContext) => void) => handlers.set(name, handler) } as unknown as ExtensionAPI);
 	const requests: { signal: AbortSignal; reply: (remaining: number) => void; reading: Promise<void> }[] = [];
 	const arrivals = new EventEmitter();
+	const calls = { fetch: 0, providerAuth: 0 };
 	t.mock.method(globalThis, "fetch", (_url: URL, init: RequestInit) => {
+		calls.fetch += 1;
 		const body = deferred<{ remaining: number }>();
 		const reading = deferred<void>();
 		requests.push({ signal: init.signal!, reply: remaining => body.resolve({ remaining }), reading: reading.promise });
@@ -40,6 +44,8 @@ async function setup(t: TestContext) {
 	const ticks: (() => void)[] = [];
 	t.mock.method(globalThis, "setInterval", (tick: () => void) => { ticks.push(tick); });
 	return {
+		dir,
+		calls,
 		ticks,
 		async nextRequest() {
 			if (!requests.length) await once(arrivals, "request", { signal: AbortSignal.timeout(1500) });
@@ -61,9 +67,16 @@ async function setup(t: TestContext) {
 				return value;
 			};
 			const ui = { theme: { fg: (_color: string, text: string) => text }, setStatus: (_key: string, text?: string) => status.push(text) };
+			const modelRegistry = {
+				async getProviderAuth(provider: string) {
+					calls.providerAuth += 1;
+					return provider === "relay" ? { auth: { apiKey: "test-key" } } : undefined;
+				},
+			};
 			const emit = (name: string, event = {}) => handlers.get(name)!(event, {
 				get mode() { return live("tui"); }, get hasUI() { return live(true); },
-				get sessionManager() { return live(manager); }, get model() { return live(model); }, get ui() { return live(ui); },
+				get sessionManager() { return live(manager); }, get model() { return live(model); },
+				get ui() { return live(ui); }, get modelRegistry() { return live(modelRegistry); },
 			} as unknown as ExtensionContext);
 			const shutdown = () => {
 				if (stale) return;
@@ -98,6 +111,33 @@ test("a late relay result cannot overwrite the new model's balance on the same p
 	assert.deepEqual(status, ["$23.00"]);
 	select("third", "another-provider");
 	assert.equal(status.at(-1), undefined);
+});
+
+test("models.json comments and trailing commas are accepted", async t => {
+	const { dir, session, nextRequest, calls } = await setup(t);
+	writeFileSync(join(dir, "models.json"), `{
+		// native models.json is JSONC
+		"providers": {
+			"relay": { "baseUrl": "https://relay.example/v1", "apiKey": "test-key", },
+		},
+	}`);
+	const { emit } = session();
+	emit("session_start");
+	await nextRequest();
+	assert.equal(calls.fetch, 1);
+	assert.equal(calls.providerAuth, 1);
+});
+
+test("a !command apiKey in models.json is never executed or probed", async t => {
+	const { dir, session, calls } = await setup(t);
+	writeFileSync(join(dir, "models.json"), JSON.stringify({
+		providers: { relay: { baseUrl: "https://relay.example/v1", apiKey: "!echo secret" } },
+	}));
+	const { emit } = session();
+	emit("session_start");
+	await setImmediate();
+	assert.equal(calls.fetch, 0);
+	assert.equal(calls.providerAuth, 0);
 });
 
 test("a queued timer and a pending response never read the retired relay context", async t => {
