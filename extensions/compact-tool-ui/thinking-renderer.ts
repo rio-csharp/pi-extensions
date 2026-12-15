@@ -33,6 +33,9 @@ export function registerThinkingRenderer(pi: ExtensionAPI): void {
 
 	pi.registerMarkdownTransformer((markdown, context) => {
 		if (context.messageType !== "assistant-thinking") return markdown;
+		// Only roll while streaming. Once the message is complete, the visible Markdown is
+		// either pi's expanded view or an expanded hidden block, so it must show everything.
+		if (!context.isStreaming) return markdown;
 
 		return latestThinkingLine(markdown, context.availableWidth);
 	});

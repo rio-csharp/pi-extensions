@@ -31,7 +31,7 @@ function getTransformer(): MarkdownTransformer {
 	return transformer;
 }
 
-test("keeps only the latest thinking line", () => {
+test("keeps only the latest thinking line while streaming", () => {
 	const transform = getTransformer();
 	assert.equal(
 		transform("first thought\n\nsecond thought\nthird thought", {
@@ -43,7 +43,7 @@ test("keeps only the latest thinking line", () => {
 	);
 });
 
-test("keeps the final thinking line after streaming ends", () => {
+test("returns the full thinking after streaming ends", () => {
 	const transform = getTransformer();
 	assert.equal(
 		transform("first thought\nsecond thought", {
@@ -51,7 +51,7 @@ test("keeps the final thinking line after streaming ends", () => {
 			isStreaming: false,
 			availableWidth: 80,
 		}),
-		"second thought",
+		"first thought\nsecond thought",
 	);
 });
 

@@ -11,7 +11,7 @@ Compacts the conversation rendering of pi's tools and adds live activity feedbac
 
 Every compact row still honours pi's expand toggle (`ctrl+o`, or left-clicking the row). A row that has more to show carries a `▸` before its content; expanded rows keep the same header line (now with `▾`) and print the original renderer underneath, so a `read` shows the file, an `edit` shows the diff, a `bash` row shows its output, and `codemode` shows the script, its nested tool calls, the model cost, and the script output. Rows with nothing to expand carry no glyph.
 
-Thinking follows the same visual language, but through pi's own mechanism: with `hideThinkingBlock` enabled, a thinking run collapses into one `▸ thinking` line that expands on click. While thinking streams it is shown as a single rolling line.
+Thinking follows the same visual language, but through pi's own mechanism: with `hideThinkingBlock` enabled, a finished thinking run collapses into one `▸ thinking` line that expands on click to the full thinking text. While thinking streams, the visible thinking block is shown as a single rolling line; once the message finishes, the visible block shows the full thinking text. Nothing is removed from the session: the transformer is display-only.
 
 ## Notes
 
