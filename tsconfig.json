@@ -10,6 +10,7 @@
     "types": ["node"]
   },
   "include": [
+    "extensions/background-tasks/**/*.ts",
     "extensions/compact-tool-ui/**/*.ts",
     "extensions/mcp-sanitize/**/*.ts",
     "extensions/opendesign-usage/**/*.ts",

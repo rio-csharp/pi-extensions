@@ -4,6 +4,7 @@ Compacts the conversation rendering of pi's tools and adds live activity feedbac
 
 - **built-in-tools** — overrides the default renderers for tools like `read`/`bash`/`edit` into compact rows capped at 3 display lines
 - **codemode** — the same treatment for `codemode`: one line with the script's first meaningful line and its line count, instead of the whole script
+- **background-tasks** — the same treatment for the `background-tasks` extension's `task_start`, `task_status`, `task_log`, and `task_stop` tools (the extension itself stays independent; this only applies when both are loaded)
 - **thinking-renderer** — rolling display of the model's thinking output
 - **working-status** — a live status line while the agent is working
 
