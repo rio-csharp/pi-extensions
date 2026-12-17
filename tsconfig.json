@@ -12,6 +12,7 @@
   "include": [
     "extensions/background-tasks/**/*.ts",
     "extensions/compact-tool-ui/**/*.ts",
+    "extensions/compact-groups/**/*.ts",
     "extensions/mcp-sanitize/**/*.ts",
     "extensions/opendesign-usage/**/*.ts",
     "extensions/compact-footer/**/*.ts",

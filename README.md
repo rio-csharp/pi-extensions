@@ -6,6 +6,7 @@ Standalone extensions for the [pi coding agent](https://github.com/earendil-work
 
 - [background-tasks](extensions/background-tasks/) — run shell commands in the background with logs that survive `/reload`
 - [compact-footer](extensions/compact-footer/) — one-line status footer (pure renderer)
+- [compact-groups](extensions/compact-groups/) — one extra fold layer over tool/thinking runs between messages
 - [compact-tool-ui](extensions/compact-tool-ui/) — compact tool-call and thinking rendering
 - [imagegen](extensions/imagegen/) — `generate_image` text-to-image and image editing tool
 - [keep-model-on-new](extensions/keep-model-on-new/) — carries the active model into `/new` sessions
