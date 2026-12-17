@@ -1,6 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
-import { buildBlocks, formatGroupSummary, summarizeGroup } from "./grouping.ts";
+import { buildBlocks, formatGroupSummary, summarizeGroup, type ToolTimings } from "./grouping.ts";
 
 export interface MouseEventLike {
 	type: string;
@@ -17,8 +17,10 @@ export interface MouseEventLike {
 export interface GroupingRendererOptions {
 	requestRender: () => void;
 	getTheme: () => Theme;
-	/** Extra elapsed time for still-running tool calls in a group. */
-	getRunningElapsedMs?: (items: readonly any[]) => number;
+	/** Tool start/end times, used for the group's wall-clock duration. */
+	getToolTimings?: () => ToolTimings;
+	/** Called when a group starts or stops running, so the host can drive a repaint timer. */
+	onRunningChange?: (running: boolean) => void;
 }
 
 interface BoundaryRenderBlock {
@@ -101,7 +103,8 @@ function isBlankLine(line: string): boolean {
 export class GroupingRenderer {
 	private readonly chat: any;
 	private readonly options: GroupingRendererOptions;
-	private readonly expanded = new WeakMap<object, boolean>();
+	private readonly expanded = new Set<any>();
+	private running = false;
 	private cache: Cache | undefined;
 
 	constructor(chat: any, options: GroupingRendererOptions) {
@@ -114,15 +117,21 @@ export class GroupingRenderer {
 		const children: any[] = Array.isArray(this.chat.children) ? this.chat.children : [];
 		const blocks = buildBlocks(children);
 		const theme = this.options.getTheme();
+		const timings = this.options.getToolTimings?.();
+		const now = Date.now();
 		const rendered: RenderBlock[] = [];
+		const liveKeys = new Set<any>();
+		let anyRunning = false;
 
 		for (const block of blocks) {
 			if (block.kind === "boundary") {
 				rendered.push({ kind: "boundary", child: block.child, lines: safeRenderLines(block.child, safeWidth) });
 				continue;
 			}
-			const expanded = this.expanded.get(block.key) === true;
-			const summary = summarizeGroup(block.items, this.options.getRunningElapsedMs?.(block.items) ?? 0);
+			liveKeys.add(block.key);
+			const expanded = this.expanded.has(block.key);
+			const summary = summarizeGroup(block.items, { timings, now });
+			if (summary.running) anyRunning = true;
 			const headerLine = truncateToWidth(formatGroupSummary(summary, theme, expanded), safeWidth, "");
 			if (!expanded) {
 				rendered.push({ kind: "group", key: block.key, items: block.items, expanded: false, headerLine });
@@ -134,6 +143,11 @@ export class GroupingRenderer {
 				rendered.push({ kind: "group", key: block.key, items: block.items, expanded: true, headerLine, childParts });
 			}
 		}
+
+		for (const key of this.expanded) {
+			if (!liveKeys.has(key)) this.expanded.delete(key);
+		}
+		this.setRunning(anyRunning);
 
 		if (this.cache && this.matchesCache(this.cache, safeWidth, rendered)) {
 			return this.cache.lines;
@@ -189,7 +203,8 @@ export class GroupingRenderer {
 					return { handled: true };
 				}
 				if (event.type === "click" && event.button === "left") {
-					this.expanded.set(entry.key, this.expanded.get(entry.key) !== true);
+					if (this.expanded.has(entry.key)) this.expanded.delete(entry.key);
+					else this.expanded.add(entry.key);
 					this.cache = undefined;
 					this.options.requestRender();
 					return { handled: true, render: true };
@@ -202,6 +217,12 @@ export class GroupingRenderer {
 			return child.handleMouse(localEvent);
 		}
 		return undefined;
+	}
+
+	private setRunning(running: boolean): void {
+		if (this.running === running) return;
+		this.running = running;
+		this.options.onRunningChange?.(running);
 	}
 
 	private matchesCache(cache: Cache, width: number, blocks: RenderBlock[]): boolean {

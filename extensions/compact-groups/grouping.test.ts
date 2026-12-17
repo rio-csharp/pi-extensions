@@ -6,8 +6,10 @@ import {
 	buildBlocks,
 	formatElapsed,
 	formatGroupSummary,
+	groupKey,
 	isGroupable,
 	summarizeGroup,
+	type ToolTiming,
 } from "./grouping.ts";
 
 const identityTheme = {
@@ -22,6 +24,41 @@ function toolRow(overrides: Record<string, any> = {}): any {
 		updateResult() {},
 		setExpanded() {},
 		...overrides,
+	};
+}
+
+function spacer(): any {
+	return { lines: 1, setLines() {}, render: () => [""] };
+}
+
+function thinkingRegion(): any {
+	const inner = { render: () => ["▸ thinking"], handleMouse: () => undefined };
+	return {
+		child: inner,
+		onMouse: () => ({ handled: true }),
+		render() {
+			return inner.render();
+		},
+		handleMouse() {
+			return inner.handleMouse() ?? this.onMouse();
+		},
+	};
+}
+
+function assistantReplyWithThinking(): any {
+	return {
+		...assistantRow({
+			role: "assistant",
+			content: [
+				{ type: "thinking", thinking: "hmm" },
+				{ type: "text", text: "Reply" },
+			],
+			stopReason: "stop",
+		}),
+		contentContainer: {
+			children: [spacer(), thinkingRegion(), spacer(), { render: () => ["Reply"] }],
+		},
+		render: () => ["", "▸ thinking", "", "Reply"],
 	};
 }
 
@@ -81,7 +118,7 @@ test("builds one group for consecutive tool and thinking components, split by me
 	const group = blocks[1];
 	assert.equal(group.kind, "group");
 	if (group.kind === "group") {
-		assert.equal(group.key, a1);
+		assert.equal(group.key, "tool:c1");
 		assert.deepEqual(group.items, [a1, t1, t2]);
 	}
 	assert.equal(blocks[2].kind, "boundary");
@@ -91,22 +128,93 @@ test("builds one group for consecutive tool and thinking components, split by me
 	if (group2.kind === "group") assert.deepEqual(group2.items, [a3, t3]);
 });
 
+test("keeps the group key stable when a leading thinking message stops being groupable", () => {
+	const assistant = assistantRow(assistantToolMessage());
+	const tool = toolRow({ toolCallId: "c1" });
+	const withThinking = buildBlocks([assistant, tool])[0];
+	const textOnly = buildBlocks([assistantRow(assistantTextMessage("Reply")), tool]);
+	const toolGroup = textOnly[textOnly.length - 1];
+
+	assert.equal(withThinking.kind, "group");
+	assert.equal(toolGroup.kind, "group");
+	if (withThinking.kind === "group" && toolGroup.kind === "group") {
+		assert.equal(withThinking.key, toolGroup.key);
+	}
+});
+
 test("summarizes counts, errors, duration, and running state", () => {
 	const items = [
 		assistantRow(assistantToolMessage("think")),
 		toolRow({ toolCallId: "a", result: { isError: false, durationMs: 250 }, isPartial: false }),
 		toolRow({ toolCallId: "b", result: { isError: true, durationMs: 750 }, isPartial: false }),
 	];
-	const summary = summarizeGroup(items, 500);
+	const summary = summarizeGroup(items);
 	assert.equal(summary.toolCalls, 2);
 	assert.equal(summary.errors, 1);
-	assert.equal(summary.durationMs, 1500);
+	assert.equal(summary.durationMs, 1000);
 	assert.equal(summary.hasThinking, true);
 	assert.equal(summary.running, false);
 
 	const running = summarizeGroup([toolRow({ isPartial: true })]);
 	assert.equal(running.running, true);
 	assert.equal(running.toolCalls, 1);
+});
+
+test("uses wall-clock time for parallel tools and now for running tools", () => {
+	const timings = new Map<string, ToolTiming>([
+		["a", { startedAt: 1000, endedAt: 1600 }],
+		["b", { startedAt: 1200, endedAt: 2000 }],
+	]);
+	const items = [
+		toolRow({ toolCallId: "a", result: { isError: false, durationMs: 600 } }),
+		toolRow({ toolCallId: "b", result: { isError: false, durationMs: 800 } }),
+	];
+	const summary = summarizeGroup(items, { timings, now: 9000 });
+	assert.equal(summary.durationMs, 1000);
+
+	const runningTimings = new Map<string, ToolTiming>([["a", { startedAt: 1000 }]]);
+	const running = summarizeGroup([toolRow({ toolCallId: "a", isPartial: true })], {
+		timings: runningTimings,
+		now: 1750,
+	});
+	assert.equal(running.running, true);
+	assert.equal(running.durationMs, 750);
+});
+
+test("groupKey falls back to the first item without tools", () => {
+	const assistant = assistantRow(assistantToolMessage());
+	assert.equal(groupKey([assistant]), assistant);
+});
+
+test("splits a visible reply with thinking so the thinking joins the group", () => {
+	const tool = toolRow({ toolCallId: "c1" });
+	const reply = assistantReplyWithThinking();
+	const blocks = buildBlocks([tool, reply]);
+
+	assert.equal(blocks.length, 2);
+	assert.equal(blocks[0].kind, "group");
+	if (blocks[0].kind === "group") {
+		assert.equal(blocks[0].items[0], tool);
+		assert.equal(blocks[0].items[1].partKind, "thinking");
+		assert.equal(summarizeGroup(blocks[0].items).hasThinking, true);
+	}
+	assert.equal(blocks[1].kind, "boundary");
+	if (blocks[1].kind === "boundary") assert.equal(blocks[1].child.partKind, "text");
+});
+
+test("keeps a reply with thinking intact when its content children cannot be split", () => {
+	const reply = assistantRow({
+		role: "assistant",
+		content: [
+			{ type: "thinking", thinking: "hmm" },
+			{ type: "text", text: "Reply" },
+		],
+		stopReason: "stop",
+	});
+	const blocks = buildBlocks([reply]);
+	assert.equal(blocks.length, 1);
+	assert.equal(blocks[0].kind, "boundary");
+	if (blocks[0].kind === "boundary") assert.equal(blocks[0].child, reply);
 });
 
 test("formats the collapsed and expanded group header", () => {

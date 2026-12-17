@@ -157,3 +157,40 @@ test("session_shutdown restores the transcript container", () => {
 	harness.emit("session_shutdown");
 	assert.equal(chat.render, originalRender);
 });
+
+test("ticks the renderer only while a group is running", (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const harness = createHarness();
+	const chat = makeContainer();
+	let renders = 0;
+	const tui = {
+		children: [makeContainer([makeContainer(), makeContainer(), chat])],
+		requestRender() {
+			renders++;
+		},
+	};
+	const tool = {
+		toolName: "bash",
+		toolCallId: "c1",
+		updateResult() {},
+		setExpanded() {},
+		isPartial: true,
+		render: () => ["tool row"],
+	};
+
+	harness.emit("session_start");
+	const widget = harness.mount(tui);
+	chat.children.push(tool);
+
+	chat.render(80);
+	const beforeTicks = renders;
+	t.mock.timers.tick(100);
+	assert.equal(renders, beforeTicks + 1);
+
+	tool.isPartial = false;
+	chat.render(80);
+	const afterStop = renders;
+	t.mock.timers.tick(500);
+	assert.equal(renders, afterStop);
+	widget.dispose();
+});

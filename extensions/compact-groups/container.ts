@@ -1,3 +1,4 @@
+import { isAssistantMessage, isToolRow } from "./grouping.ts";
 import { GroupingRenderer, type GroupingRendererOptions, type MouseEventLike } from "./renderer.ts";
 
 const PATCH = Symbol.for("compact-groups.installed.v1");
@@ -14,11 +15,19 @@ function isContainerLike(value: any): boolean {
 	);
 }
 
+function hasChatRows(container: any): boolean {
+	return (
+		Array.isArray(container?.children) &&
+		container.children.some((child: any) => isToolRow(child) || isAssistantMessage(child))
+	);
+}
+
 /**
  * Finds the transcript's chat container from the TUI object.
  *
- * The document container holds exactly three containers: header, loaded resources, chat.
- * Fallback: walk the tree until a container with chat rows is found.
+ * Primary signal: the document container holds three containers (header, loaded resources, chat).
+ * The third child is the chat container, unless another container matches and holds real chat rows.
+ * Fallback: any container whose children look like chat rows.
  */
 export function findChatContainer(tui: any): any | undefined {
 	if (!tui || typeof tui !== "object") return undefined;
@@ -29,18 +38,27 @@ export function findChatContainer(tui: any): any | undefined {
 
 	const seen = new Set<any>();
 	const queue = roots.slice();
-	while (queue.length > 0) {
-		const node = queue.shift();
+	const candidates: any[] = [];
+	const rowContainers: any[] = [];
+	for (let index = 0; index < queue.length; index++) {
+		const node = queue[index];
 		if (!node || typeof node !== "object" || seen.has(node)) continue;
 		seen.add(node);
 		const children = node.children;
 		if (!Array.isArray(children)) continue;
 		if (children.length === 3 && children.every(isContainerLike)) {
-			return children[2];
+			candidates.push(children[2]);
 		}
+		if (hasChatRows(node)) rowContainers.push(node);
 		for (const child of children) queue.push(child);
 	}
-	return undefined;
+
+	return (
+		candidates.find(hasChatRows) ??
+		rowContainers.find(isContainerLike) ??
+		candidates[0] ??
+		rowContainers[0]
+	);
 }
 
 export interface InstalledGrouping {

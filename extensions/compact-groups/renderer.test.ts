@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { findChatContainer, installGrouping } from "./container.ts";
+import { formatElapsed } from "./grouping.ts";
 import { GroupingRenderer } from "./renderer.ts";
 
 const identityTheme = {
@@ -67,6 +68,40 @@ function assistantText(lines: string[]): any {
 		lastMessage: { role: "assistant", content: [{ type: "text", text: "Done" }], stopReason: "stop" },
 		...component(lines),
 	};
+}
+
+function replyWithThinking(text = "Reply"): { reply: any; clicks: () => number } {
+	let clicks = 0;
+	const spacer = () => ({ lines: 1, setLines() {}, render: () => [""] });
+	const region = {
+		child: { render: () => ["▸ thinking"], handleMouse: () => undefined },
+		onMouse: () => {
+			clicks++;
+			return { handled: true };
+		},
+		render() {
+			return this.child.render();
+		},
+		handleMouse() {
+			return this.child.handleMouse() ?? this.onMouse();
+		},
+	};
+	const reply = {
+		updateContent() {},
+		setHideThinkingBlock() {},
+		setHiddenThinkingLabel() {},
+		lastMessage: {
+			role: "assistant",
+			content: [
+				{ type: "thinking", thinking: "hmm" },
+				{ type: "text", text },
+			],
+			stopReason: "stop",
+		},
+		contentContainer: { children: [spacer(), region, spacer(), { render: () => [text] }] },
+		render: () => ["", "▸ thinking", "", text],
+	};
+	return { reply, clicks: () => clicks };
 }
 
 function createChat(children: any[]) {
@@ -145,6 +180,68 @@ test("clicking the group header expands it, clicking again collapses it", () => 
 	assert.deepEqual(collapsedAgain, ["▸ 1 tool call"]);
 });
 
+test("open state survives when a leading thinking message leaves the group", () => {
+	const assistant = assistantTool(["thinking row"]);
+	const tool = toolRow(["tool row"], { toolCallId: "call-1" });
+	const chat = createChat([assistant, tool]);
+	install(chat);
+
+	chat.render(80);
+	chat.handleMouse({ type: "click", button: "left", x: 1, y: 0, screenX: 1, screenY: 0, width: 80, height: 1 });
+
+	// Text starts streaming in the leading assistant message, so it becomes a boundary.
+	assistant.lastMessage = {
+		role: "assistant",
+		content: [{ type: "text", text: "Reply" }],
+		stopReason: "stop",
+	};
+	assert.deepEqual(chat.render(80), ["thinking row", "", "▾ 1 tool call", "tool row"]);
+});
+
+test("notifies only when the running state changes", () => {
+	const changes: boolean[] = [];
+	const tool = toolRow(["tool row"], { isPartial: true });
+	const chat = createChat([tool]);
+	installGrouping(chat, {
+		requestRender() {},
+		getTheme: () => identityTheme,
+		onRunningChange: (running) => changes.push(running),
+	});
+
+	chat.render(80);
+	chat.render(80);
+	tool.isPartial = false;
+	chat.render(80);
+	assert.deepEqual(changes, [true, false]);
+});
+
+test("folds thinking of a visible reply into the group and keeps the text", () => {
+	const { reply, clicks } = replyWithThinking();
+	const tool = toolRow(["tool row"], { result: { isError: false, durationMs: 500 } });
+	const chat = createChat([tool, reply]);
+	install(chat);
+
+	assert.deepEqual(chat.render(80), ["▸ 1 tool call · 500ms", "", "Reply"]);
+
+	chat.handleMouse({ type: "click", button: "left", x: 1, y: 0, screenX: 1, screenY: 0, width: 80, height: 3 });
+	const expanded = chat.render(80);
+	assert.deepEqual(expanded, ["▾ 1 tool call · 500ms", "tool row", "", "▸ thinking", "", "Reply"]);
+
+	const thinkingLine = expanded.indexOf("▸ thinking");
+	const result = chat.handleMouse({
+		type: "click",
+		button: "left",
+		x: 1,
+		y: thinkingLine,
+		screenX: 1,
+		screenY: thinkingLine,
+		width: 80,
+		height: expanded.length,
+	});
+	assert.equal(result.handled, true);
+	assert.equal(clicks(), 1);
+});
+
 test("clicks on a compact row are forwarded with local coordinates", () => {
 	const assistant = assistantTool(["thinking row"]);
 	const tool = toolRow(["tool row"], { clickResult: { handled: true, render: true } });
@@ -183,23 +280,22 @@ test("clicks on a compact row are forwarded with local coordinates", () => {
 	assert.equal(tool.clicks[0].height, 1);
 });
 
-test("error counts and running elapsed appear in the header", () => {
-	let running = true;
+test("error counts and wall-clock running time appear in the header", () => {
 	const assistant = assistantTool(["thinking row"]);
 	const tool = toolRow(["tool row"], {
 		result: { isError: true, durationMs: 500 },
 		isPartial: true,
 	});
 	const chat = createChat([assistant, tool]);
-	const installed = installGrouping(chat, {
+	const timings = new Map([["call-1", { startedAt: 1000 }]]);
+	installGrouping(chat, {
 		requestRender() {},
 		getTheme: () => identityTheme,
-		getRunningElapsedMs: (items) => (running && items.length > 0 ? 700 : 0),
+		getToolTimings: () => timings,
 	});
 	const lines = chat.render(80);
-	assert.equal(lines[0], "▸ 1 tool call · 1 error · running · 1.2s");
-	running = false;
-	installed.dispose();
+	const duration = Math.max(0, Date.now() - 1000);
+	assert.equal(lines[0], `▸ 1 tool call · 1 error · running · ${formatElapsed(duration)}`);
 });
 
 test("render cache reuses line array until something changes", () => {
@@ -248,4 +344,33 @@ test("findChatContainer locates the transcript container from the TUI tree", () 
 	const tui = { children: [documentContainer, container()] };
 	assert.equal(findChatContainer(tui), chat);
 	assert.equal(findChatContainer({}), undefined);
+});
+
+test("findChatContainer prefers the 3-child candidate that actually holds chat rows", () => {
+	const container = (children: any[] = []) => ({
+		children,
+		addChild() {},
+		removeChild() {},
+		clear() {},
+		render: () => [],
+	});
+	const decoyChat = container();
+	const decoy = container([container(), container(), decoyChat]);
+	const realChat = container([toolRow(["tool row"])]);
+	const documentContainer = container([container(), container(), realChat]);
+	const tui = { children: [decoy, documentContainer] };
+	assert.equal(findChatContainer(tui), realChat);
+});
+
+test("findChatContainer falls back to the container of chat rows when no 3-child shape exists", () => {
+	const container = (children: any[] = []) => ({
+		children,
+		addChild() {},
+		removeChild() {},
+		clear() {},
+		render: () => [],
+	});
+	const chat = container([assistantTool(["thinking row"])]);
+	const tui = { children: [container(), chat] };
+	assert.equal(findChatContainer(tui), chat);
 });

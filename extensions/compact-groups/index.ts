@@ -1,25 +1,39 @@
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { findChatContainer, installGrouping, type InstalledGrouping } from "./container.ts";
-import { isToolRow } from "./grouping.ts";
+import type { ToolTiming } from "./grouping.ts";
 
 const WIDGET_KEY = "compact-groups";
+const TICK_MS = 100;
 
 export default function compactGroups(pi: ExtensionAPI) {
 	let tuiRef: any;
 	let themeRef: Theme | undefined;
 	let installed: InstalledGrouping | undefined;
-	const toolStarts = new Map<string, number>();
+	let ticker: ReturnType<typeof setInterval> | undefined;
+	const toolTimings = new Map<string, ToolTiming>();
 
-	const runningElapsedMs = (items: readonly any[]): number => {
-		let total = 0;
-		const now = Date.now();
-		for (const item of items) {
-			if (isToolRow(item) && item.isPartial === true && typeof item.toolCallId === "string") {
-				const startedAt = toolStarts.get(item.toolCallId);
-				if (startedAt !== undefined) total += Math.max(0, now - startedAt);
-			}
+	const requestRender = () => {
+		try {
+			tuiRef?.requestRender?.();
+		} catch {
+			// The renderer may be between teardown and remount; ignore.
 		}
-		return total;
+	};
+
+	const setTicking = (running: boolean) => {
+		if (running && ticker === undefined) {
+			ticker = setInterval(requestRender, TICK_MS);
+			(ticker as { unref?: () => void }).unref?.();
+		} else if (!running && ticker !== undefined) {
+			clearInterval(ticker);
+			ticker = undefined;
+		}
+	};
+
+	const detach = () => {
+		setTicking(false);
+		installed?.dispose();
+		installed = undefined;
 	};
 
 	const attach = (): boolean => {
@@ -27,29 +41,21 @@ export default function compactGroups(pi: ExtensionAPI) {
 		const chat = findChatContainer(tuiRef);
 		if (!chat) return false;
 		if (installed && installed.chat === chat) return true;
-		installed?.dispose();
+		detach();
 		installed = installGrouping(chat, {
-			requestRender: () => {
-				try {
-					tuiRef?.requestRender?.();
-				} catch {
-					// The renderer may be between teardown and remount; ignore.
-				}
-			},
+			requestRender,
 			getTheme: () => themeRef as Theme,
-			getRunningElapsedMs: runningElapsedMs,
+			getToolTimings: () => toolTimings,
+			onRunningChange: setTicking,
 		});
-		try {
-			tuiRef?.requestRender?.();
-		} catch {
-			// Ignore renderer teardown races.
-		}
+		requestRender();
 		return true;
 	};
 
 	pi.on("session_start", (_event, ctx) => {
 		if (ctx.mode !== "tui") return;
 		themeRef = ctx.ui.theme;
+		toolTimings.clear();
 		ctx.ui.setWidget(
 			WIDGET_KEY,
 			(tui, theme) => {
@@ -63,8 +69,8 @@ export default function compactGroups(pi: ExtensionAPI) {
 					},
 					invalidate() {},
 					dispose() {
-						installed?.dispose();
-						installed = undefined;
+						detach();
+						tuiRef = undefined;
 					},
 				};
 			},
@@ -74,18 +80,26 @@ export default function compactGroups(pi: ExtensionAPI) {
 
 	pi.on("tool_execution_start", (event) => {
 		if (event.parentToolCallId) return;
-		toolStarts.set(event.toolCallId, Date.now());
+		toolTimings.set(event.toolCallId, { startedAt: Date.now() });
 	});
 
 	pi.on("tool_execution_end", (event) => {
 		if (event.parentToolCallId) return;
-		toolStarts.delete(event.toolCallId);
+		const timing = toolTimings.get(event.toolCallId);
+		if (timing) timing.endedAt = Date.now();
+	});
+
+	// Aborted runs may update the tool row without firing tool_execution_end. Close any open timings.
+	pi.on("agent_end", () => {
+		const now = Date.now();
+		for (const timing of toolTimings.values()) {
+			if (timing.endedAt === undefined) timing.endedAt = now;
+		}
 	});
 
 	pi.on("session_shutdown", () => {
-		installed?.dispose();
-		installed = undefined;
+		detach();
 		tuiRef = undefined;
-		toolStarts.clear();
+		toolTimings.clear();
 	});
 }
