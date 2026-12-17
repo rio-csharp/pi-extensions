@@ -3,7 +3,6 @@ import {
 	Container,
 	truncateToWidth,
 	visibleWidth,
-	wrapTextWithAnsi,
 	type Component,
 } from "@earendil-works/pi-tui";
 import { formatElapsed } from "./format.ts";
@@ -92,7 +91,7 @@ class EmptyComponent implements Component {
 }
 
 const EMPTY_COMPONENT = new EmptyComponent();
-const MAX_INVOCATION_LINES = 3;
+const MAX_INVOCATION_LINES = 1;
 const ELLIPSIS = "...";
 const COLLAPSED_GLYPH = "▸";
 const EXPANDED_GLYPH = "▾";
@@ -105,36 +104,17 @@ function normalizeInvocation(invocation: string): string {
 	return normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized;
 }
 
-function layoutInvocation(prefix: string, invocation: string, width: number): {
-	text: string;
-	continuationIndent: number;
-} {
-	const lines = normalizeInvocation(invocation).split("\n", MAX_INVOCATION_LINES + 1);
-	const continuationIndent = visibleWidth(prefix) + 3;
-	const indent = " ".repeat(continuationIndent);
-	const maxLineWidth = Math.max(1, width * (MAX_INVOCATION_LINES + 1) * 2);
-	const limitLine = (line: string) => truncateToWidth(line.replace(/\t/g, "   "), maxLineWidth, "");
-	return {
-		text: `${prefix} · ${limitLine(lines[0] ?? "")}${lines.slice(1).map((line) => `\n${indent}${limitLine(line)}`).join("")}`,
-		continuationIndent,
-	};
-}
-
-function capInvocationLines(
-	wrappedLines: string[],
-	continuationIndent: number,
-	width: number,
-): string[] {
-	if (wrappedLines.length <= MAX_INVOCATION_LINES) return wrappedLines;
-
-	const ellipsis = truncateToWidth(ELLIPSIS, width, "");
-	const maxIndent = Math.max(0, width - visibleWidth(ellipsis));
-	const indent = " ".repeat(Math.min(continuationIndent, maxIndent));
-
-	return [
-		...wrappedLines.slice(0, MAX_INVOCATION_LINES - 1),
-		`${indent}${ellipsis}`,
-	];
+function layoutInvocation(prefix: string, invocation: string, width: number): string {
+	const lines = normalizeInvocation(invocation).split("\n");
+	const maxLineWidth = Math.max(1, width * 2);
+	const firstLine = truncateToWidth((lines[0] ?? "").replace(/\t/g, "   "), maxLineWidth, "");
+	const base = `${prefix} · ${firstLine}`;
+	const hasMore = lines.length > 1;
+	if (hasMore) {
+		const withEllipsis = `${base}${ELLIPSIS}`;
+		if (visibleWidth(withEllipsis) <= width) return withEllipsis;
+	}
+	return visibleWidth(base) <= width ? base : truncateToWidth(base, width, ELLIPSIS);
 }
 
 export class CompactInvocationComponent implements Component {
@@ -154,9 +134,7 @@ export class CompactInvocationComponent implements Component {
 		const renderWidth = Math.max(1, Math.floor(width));
 		if (this.cachedLines && this.cachedWidth === renderWidth) return this.cachedLines;
 
-		const { text, continuationIndent } = layoutInvocation(this.prefix, this.invocation, renderWidth);
-		const wrapped = wrapTextWithAnsi(text, renderWidth);
-		const lines = capInvocationLines(wrapped, continuationIndent, renderWidth);
+		const lines = [layoutInvocation(this.prefix, this.invocation, renderWidth)];
 
 		this.cachedWidth = renderWidth;
 		this.cachedLines = lines;
