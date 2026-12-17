@@ -44,7 +44,6 @@ async function refresh(ctx: ExtensionContext): Promise<void> {
 		return;
 	}
 	try {
-		lastFetchAt = Date.now();
 		const apiKey = await ctx.modelRegistry.getApiKeyForProvider(PROVIDER);
 		if (!apiKey) return;
 		const response = await fetch(USAGE_URL, {
@@ -53,6 +52,7 @@ async function refresh(ctx: ExtensionContext): Promise<void> {
 		});
 		if (!response.ok) return;
 		const status = formatUsage((await response.json()) as UsageResponse);
+		lastFetchAt = Date.now();
 		// The model may have switched while the request was in flight.
 		if (status && ctx.model?.provider === PROVIDER) {
 			ctx.ui.setStatus(STATUS_KEY, status);
