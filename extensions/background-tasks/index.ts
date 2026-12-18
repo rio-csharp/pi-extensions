@@ -144,8 +144,9 @@ export default function (pi: ExtensionAPI) {
 		promptSnippet: "Start a long-running background command and continue working",
 		promptGuidelines: [
 			"Use task_start for servers, downloads, and long builds (for example `npm run dev` or `dotnet run`) that should not block the response.",
-			"task_start returns a task id, not the result. Continue with other work or finish the response; do not poll in a loop. Use task_status, task_log, or task_stop with the id when needed.",
-			"Use task_log to read only the log tail; the log file itself has no size limit.",
+			"task_start returns a task id, not the result. Continue with other work or finish the response; do not poll in a loop, and do not sleep or loop to wait for the task (for example, do not run `sleep` or loop over the log in another command).",
+			"A one-time completion notice is sent automatically when the task ends (completed, failed, or lost). Wait for that notice before starting steps that depend on the result; it carries the exit status and the last 20 log lines.",
+			"If you must check before the notice arrives, call task_status once. Use task_log to read only the log tail; the log file itself has no size limit.",
 		],
 		parameters: Type.Object({
 			command: Type.String({
@@ -188,7 +189,7 @@ export default function (pi: ExtensionAPI) {
 						`Started background task ${meta.id} (pid ${meta.pid}).`,
 						`Command: ${oneLine(meta.command)}`,
 						`Log: ${details.logPath}`,
-						"Use task_status, task_log, or task_stop with this id. Do not wait or poll in a loop.",
+						"A completion notice will arrive when this task ends. Do not poll the log, sleep, or loop to wait for it; continue with other work or end the turn. Use task_status, task_log, or task_stop with this id if needed.",
 					].join("\n"),
 				}],
 				details,
